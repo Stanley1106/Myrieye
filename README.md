@@ -2,10 +2,110 @@
 
 Myrieye is an endpoint management center built as a course final project. A multi-process server manages many endpoint agents over a custom binary protocol on top of TCP, written in C11 with no third-party dependencies.
 
+- `myrieyed`: the server. A master process and preforked workers, sharing host state through POSIX shared memory.
+- `myrieye-agent`: runs on each managed machine. It reports status and runs repair commands. `--sim N` simulates N machines for stress tests.
+- `myrieye-ctl`: the operator CLI on the server machine.
+
+How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Wire format: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
 ## Build
 
-TODO: filled in Task 19.
+Linux (tested on Ubuntu 22.04, gcc 11, GNU make):
 
-## Run
+```bash
+make
+```
 
-TODO: filled in Task 19.
+Binaries land in `build/bin/`, the shared library in `build/lib/libmyrieye.so`.
+
+## Test
+
+```bash
+make test                # unit tests
+make SAN=1 test          # unit tests with AddressSanitizer and UBSan
+make integration         # starts real servers and agents
+make format-check        # needs clang-format 14
+```
+
+One case: `make test T=test_proto`, `tests/integration.sh exec_single`.
+
+## Run a demo
+
+Start the server (4 workers, port 9500, console socket `/tmp/myrieye-<uid>.sock`):
+
+```bash
+MYRIEYE_TOKEN=demo build/bin/myrieyed
+```
+
+In a second terminal, simulate 100 machines for 30 seconds:
+
+```bash
+build/bin/myrieye-agent -t demo --sim 100 --duration 30
+```
+
+```
+simulating 100 agents against 127.0.0.1:9500
+t=1s conns=100/100 hb/s=21.7 rtt p50=0.16ms p99=0.22ms errors=0
+...
+---- summary (30.1 s) ----
+connections ok=100 failed=0
+messages sent=603 received=603 execs=3 errors=0
+throughput 40.0 msg/s
+connect p50=3.58ms p95=57.34ms p99=57.34ms
+rtt p50=0.16ms p95=0.19ms p99=0.26ms max=1.02ms
+```
+
+In a third terminal, run a real agent and use the CLI:
+
+```bash
+build/bin/myrieye-agent -t demo
+build/bin/myrieye-ctl hosts
+build/bin/myrieye-ctl stats
+build/bin/myrieye-ctl exec 101 uptime -p
+build/bin/myrieye-ctl exec 1,2,3 hostname
+build/bin/myrieye-ctl exec --all --async df -h /
+build/bin/myrieye-ctl tasks
+build/bin/myrieye-ctl task 1
+```
+
+```
+$ myrieye-ctl hosts
+ID    HOSTNAME             OS               IP                 CPU    MEM   DISK STATUS   LASTSEEN QUEUED
+1     sim-0000             Simulated        127.0.0.1        43.9%  56.4%  54.3% online         4s      0
+2     sim-0002             Simulated        127.0.0.1        96.1%  35.6%   6.6% online         2s      0
+...
+$ myrieye-ctl exec 1,2,3 hostname
+TASK   HOST   HOSTNAME             STATE     EXIT  DURATION COMMAND
+1      1      sim-0000             DONE         0       0ms hostname
+2      2      sim-0002             DONE         0       0ms hostname
+3      3      sim-0003             DONE         0       0ms hostname
+$ myrieye-ctl exec 63 uptime -p
+simulated: uptime -p
+[sim-0063] task=1 exit=0 (0 ms)
+```
+
+Simulated hosts answer every command with `simulated: <command>`; real agents run it with `/bin/sh -c`. `exec` waits for results unless `--async` is given. A command for an offline host waits in the queue until the host reconnects, for up to 5 minutes. Ctl exit codes: 0 ok, 1 usage, 2 server error, 3 cannot connect, 4 task failed or nonzero exit. Every task state change is appended to `./myrieye-audit.log`.
+
+Press Ctrl-C on the server to shut down. It stops the workers and removes its shared memory and socket file.
+
+Server options: `myrieyed -h`. Agent options: `myrieye-agent -h`.
+
+## Install the agent as a service
+
+```bash
+sudo make install                        # /usr/local/bin, /usr/local/lib, systemd unit
+sudo cp /etc/myrieye/agent.env.example /etc/myrieye/agent.env
+sudo chmod 600 /etc/myrieye/agent.env    # then set MYRIEYE_SERVER and MYRIEYE_TOKEN
+sudo systemctl daemon-reload
+sudo systemctl enable --now myrieye-agent
+```
+
+The agent runs as root so repair commands can manage services and packages. Read the known limits in [ARCHITECTURE.md](docs/ARCHITECTURE.md#extension-modules) before deploying it outside a lab. Remove it with `sudo make uninstall`.
+
+## Contributing
+
+Rules for humans and AI tools are in [AGENTS.md](AGENTS.md): branch from `main`, use `type: summary` commits, open a pull request, and merge with Rebase and merge only. CI must pass (`build-test`, `sanitizers`, `format`).
+
+### Contributing with AI tools
+
+`CLAUDE.md` contains only `@AGENTS.md`, so Claude Code loads the same rules. The first time you open the project, Claude Code asks once to approve that import; approve it. Codex, Cursor and GitHub Copilot read `AGENTS.md` directly.
