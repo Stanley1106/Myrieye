@@ -1,0 +1,158 @@
+# Myrieye wire protocol
+
+Every message between agent and server, ctl and master, and master and worker is one
+**frame**: a fixed 20-byte header followed by a body. The same codec
+(`include/myrieye/proto.h`) is used on all three links. HTTP and WebSocket are not used.
+
+## Header
+
+All integers are big-endian.
+
+| Offset | Size | Field | Value |
+|---|---|---|---|
+| 0 | 2 | magic | `0x4D59` ("MY") |
+| 2 | 1 | version | `1` |
+| 3 | 1 | flags | bit 0 `ENCRYPTED` (reserved for the security module), other bits 0 |
+| 4 | 2 | opcode | see the table below; bit 15 set = response |
+| 6 | 2 | reserved | must be 0 |
+| 8 | 4 | req_id | chosen by the requester, echoed in the response |
+| 12 | 4 | body_len | bytes after the header |
+| 16 | 4 | crc32 | see below |
+
+### Integrity check
+
+`crc32` is IEEE CRC-32 (the zlib polynomial, check value `0xCBF43926` for `"123456789"`)
+over the 20 header bytes **with the crc32 field set to zero**, followed by the body.
+
+### Validation
+
+A receiver validates the header as soon as 20 bytes have arrived, before waiting for the
+body:
+
+1. magic, version and reserved must match, otherwise the connection is closed;
+2. `body_len` must not exceed `min(1 MiB, max_body(opcode))`, otherwise the connection is
+   closed at once (a peer cannot make the server buffer a large body);
+3. once the body is complete, the CRC must match, otherwise the connection is closed.
+
+## Body encoding
+
+Bodies are written field by field with `my_wr_*` and read with `my_rd_*`. Structs are never
+copied to the wire.
+
+| Type | Encoding |
+|---|---|
+| `u8` `u16` `u32` `u64` | big-endian; `i32` travels as `u32` (two's complement) |
+| `str` | `u16` length, then the bytes, no NUL; readers reject lengths that do not fit the field and embedded NULs |
+| `bytes` | `u32` length, then the bytes |
+
+Decoders reject a body that ends early or holds a bad string; bytes after the last known
+field are ignored, so a field can be appended later without breaking older readers. A decode
+error on an agent connection is answered with `ERROR PROTOCOL` and the connection is closed.
+
+Records used by several messages:
+
+- **metrics**: `u16 cpu_pm, u16 mem_pm, u16 disk_pm, u64 uptime_s` (per mille: 123 = 12.3 %)
+- **host_info**: `u32 host_id, u8 online, str machine_id, str hostname, str os, str ip,
+  metrics, u64 connected_wall_ms, u64 last_seen_wall_ms, u16 queued`
+- **exec**: `u32 task_id, u32 timeout_ms, str command`
+- **exec_result**: `u32 task_id, i32 exit_code, u8 flags, u32 duration_ms, bytes output`
+  (flags: `0x01` truncated at 64 KiB, `0x02` timed out; exit_code is `128 + signal` for a
+  killed command and `-1` on timeout)
+- **task_info**: `u32 task_id, u32 host_id, str hostname, u8 state, u16 fail_code,
+  i32 exit_code, u8 flags, u64 created_wall_ms, u64 finished_wall_ms, u32 duration_ms,
+  str command, bytes output`
+- **page_req**: `u32 offset, u32 filter_host_id` (0 = all hosts)
+- **list**: `u32 total, u32 n`, then `n` records
+
+## Opcodes
+
+`MY_OPCODES` in `include/myrieye/proto.h` is the single source of truth: names, values and
+the maximum body size of each opcode come from that one table.
+
+### Agent ↔ worker (TCP)
+
+| Opcode | Name | Max body | Body |
+|---|---|---|---|
+| `0x0001` | HELLO | 512 | `str token, str machine_id, str hostname, str os, str version` |
+| `0x8001` | HELLO_ACK | 16 | `u32 host_id, u32 hb_interval_ms` |
+| `0x0002` | HEARTBEAT | 64 | metrics |
+| `0x8002` | HEARTBEAT_ACK | 0 | — |
+| `0x0003` | EXEC | 4200 | exec (server → agent; `req_id` = task id) |
+| `0x8003` | EXEC_RESULT | 65600 | exec_result (agent → server) |
+
+HELLO must be the first frame; anything else first is answered with `ERROR PROTOCOL` and a
+close. A wrong token gets `ERROR AUTH` and a close. A peer that sends no HELLO within 5 s is
+closed. After HELLO_ACK the agent sends HEARTBEAT every `hb_interval_ms`; a connection
+silent for 3 intervals is closed and the host goes offline.
+
+### ctl ↔ master (Unix domain socket)
+
+| Opcode | Name | Max body | Body |
+|---|---|---|---|
+| `0x0101` | CTL_HOSTS | 8 | page_req (`filter_host_id` unused) |
+| `0x8101` | CTL_HOSTS_RESP | 1 MiB | list of host_info (at most 1024 per page) |
+| `0x0102` | CTL_EXEC | 20584 | `u32 timeout_ms, u8 wait, u8 all, u32 n, n × u32 host_id, str command` |
+| `0x8102` | CTL_EXEC_RESP | 1 MiB | list of task_info; output only for a single-host request with `wait` |
+| `0x0103` | CTL_STATS | 0 | — |
+| `0x8103` | CTL_STATS_RESP | 128 | 9 × `u64`: total_frames, hellos, heartbeats, execs, active_conns, hosts_known, hosts_online, tasks_queued, tasks_running |
+| `0x0104` | CTL_TASKS | 12 | page_req |
+| `0x8104` | CTL_TASKS_RESP | 1 MiB | list of task_info, newest first, command cut to 80 bytes, no output (at most 256 per page) |
+| `0x0105` | CTL_TASK | 4 | `u32 task_id` |
+| `0x8105` | CTL_TASK_RESP | 70000 | task_info with output |
+
+With `wait = 0`, CTL_EXEC is answered at once with the tasks in state QUEUED or SENT. With
+`wait = 1`, the answer comes when every task has reached a final state.
+
+### Master ↔ worker (`socketpair(AF_UNIX, SOCK_SEQPACKET)`)
+
+One frame per message; the socket keeps message boundaries.
+
+| Opcode | Name | Max body | Body |
+|---|---|---|---|
+| `0x0201` | ROUTE_EXEC | 4300 | `u32 host_id, u32 gen`, exec (master → worker) |
+| `0x0202` | ROUTE_EXEC_RESULT | 65700 | `u32 host_id`, exec_result (worker → master) |
+| `0x0203` | ROUTE_HOST_UP | 8 | `u32 host_id, u32 gen` (worker → master) |
+| `0x0204` | ROUTE_HOST_DOWN | 8 | `u32 host_id, u32 gen` (worker → master) |
+| `0x0205` | SHUTDOWN | 0 | — (master → worker) |
+
+### Any link
+
+| Opcode | Name | Max body | Body |
+|---|---|---|---|
+| `0xFFFF` | ERROR | 256 | `u16 code, str message` |
+
+## Error codes
+
+| Code | Name | Meaning |
+|---|---|---|
+| 1 | PROTOCOL | malformed frame or body, or a frame before HELLO |
+| 2 | UNSUPPORTED | opcode not handled on this link |
+| 3 | AUTH | wrong agent token |
+| 4 | FULL | host table or task queue full |
+| 5 | NO_HOST | unknown host id, or no host online for `--all` |
+| 6 | TIMEOUT | task passed its deadline |
+| 7 | WORKER_DIED | the worker holding the host's connection crashed |
+| 8 | DISCONNECTED | the host disconnected while its task was running |
+| 9 | EXPIRED | task stayed queued for 300 s |
+| 10 | BAD_REQUEST | invalid ctl request (empty command, bad timeout, unknown task id) |
+| 11 | INTERNAL | server-side failure |
+
+## Reserved ranges for extension modules
+
+| Range | Module |
+|---|---|
+| `0x0300`–`0x03FF` | File transfer |
+| `0x0400`–`0x04FF` | Auto-update |
+| `0x0500`–`0x05FF` | Security hardening (also owns header flag bit 0) |
+| `0x0600`–`0x06FF` | Groups and alerts |
+
+## Adding an opcode
+
+1. Add `X(NAME, value, max_body)` to `MY_OPCODES`, inside your module's range. Responses set
+   bit 15.
+2. Add the body struct and `my_enc_*` / `my_dec_*` to `include/myrieye/msg.h` and
+   `lib/msg.c`, using only `my_wr_*` / `my_rd_*`.
+3. Add a round-trip test, including a truncated-body case, to `tests/test_msg.c`.
+4. Register a handler in the receiving side's table (`server/agent_handlers.c`,
+   `server/console.c` or `agent_rx[]` in `agent/agent.c`).
+5. Document the body in this file, in the same PR.
