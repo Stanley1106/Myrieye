@@ -196,6 +196,43 @@ static void sweep(struct worker *w)
 
 /* ---- master channel ---------------------------------------------------- */
 
+static struct wconn *find_host(struct worker *w, uint32_t host_id, uint32_t gen)
+{
+    for (struct wconn *wc = w->conns; wc; wc = wc->next)
+        if (wc->helloed && wc->host_id == host_id && wc->gen == gen && !wc->c.closing)
+            return wc;
+    return NULL;
+}
+
+/* ROUTE_EXEC: u32 host_id, u32 gen, then the EXEC body for the agent. */
+static void route_exec(struct worker *w, const struct my_hdr *h, const uint8_t *body)
+{
+    struct my_rd r;
+    struct my_exec ex;
+    my_rd_init(&r, body, h->body_len);
+    uint32_t host_id = my_rd_u32(&r), gen = my_rd_u32(&r);
+    if (!my_rd_ok(&r) || my_dec_exec(body + 8, h->body_len - 8, &ex) < 0) {
+        MY_WARN("malformed ROUTE_EXEC from master");
+        return;
+    }
+    struct wconn *wc = find_host(w, host_id, gen);
+    if (!wc) {
+        /* the connection went away after the master chose us: let it fail the task */
+        worker_notify_host(w, MY_OP_ROUTE_HOST_DOWN, host_id, gen);
+        return;
+    }
+    struct my_buf b;
+    my_buf_init(&b, MY_MAX_BODY);
+    MY_DEBUG("task %u -> host %u", ex.task_id, host_id);
+    int ok = my_enc_exec(&b, &ex) == 0 && wconn_reply(wc, MY_OP_EXEC, ex.task_id, &b) == 0 &&
+             conn_flush(&wc->c) >= 0;
+    my_buf_free(&b);
+    if (ok)
+        set_events(w, wc);
+    else
+        close_conn(w, wc);
+}
+
 static void on_ipc(struct worker *w)
 {
     struct my_buf scratch;
@@ -213,6 +250,8 @@ static void on_ipc(struct worker *w)
     } else if (h.opcode == MY_OP_SHUTDOWN) {
         MY_DEBUG("shutdown requested by master");
         w->stopping = 1;
+    } else if (h.opcode == MY_OP_ROUTE_EXEC) {
+        route_exec(w, &h, body);
     } else {
         MY_WARN("unexpected %s from master", my_op_name(h.opcode));
     }

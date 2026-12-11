@@ -1,8 +1,10 @@
 #include "agent_handlers.h"
 
 #include <errno.h>
+#include <string.h>
 #include <unistd.h>
 
+#include "ipc.h"
 #include "myrieye/clock.h"
 #include "myrieye/log.h"
 #include "myrieye/msg.h"
@@ -66,8 +68,31 @@ static int on_heartbeat(void *ctx, const struct my_hdr *h, const uint8_t *body)
     return wconn_reply(wc, MY_OP_HEARTBEAT_ACK, h->req_id, NULL);
 }
 
+/* EXEC_RESULT goes to the master as ROUTE_EXEC_RESULT: u32 host_id, then the body as is. */
+static int on_exec_result(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    struct wconn *wc = ctx;
+    struct my_exec_result res;
+    if (my_dec_exec_result(body, h->body_len, &res) < 0) {
+        wconn_error(wc, h->req_id, MY_ERR_PROTOCOL, "bad exec result", 1);
+        return 0;
+    }
+    atomic_fetch_add(&wc->w->reg->sh->execs, 1);
+    struct my_buf b;
+    struct my_wr w;
+    my_buf_init(&b, MY_MAX_BODY);
+    w = (struct my_wr){&b, 0};
+    my_wr_u32(&w, wc->host_id);
+    if (w.err == 0 && my_buf_append(&b, body, h->body_len) == 0 &&
+        ipc_send(wc->w->ipc_fd, MY_OP_ROUTE_EXEC_RESULT, h->req_id, &b) < 0)
+        MY_WARN("cannot forward result of task %u: %s", res.task_id, strerror(errno));
+    my_buf_free(&b);
+    return 0;
+}
+
 const struct my_handler agent_handlers[] = {
     {MY_OP_HELLO, on_hello},
     {MY_OP_HEARTBEAT, on_heartbeat},
+    {MY_OP_EXEC_RESULT, on_exec_result},
 };
 const size_t agent_handlers_len = sizeof agent_handlers / sizeof agent_handlers[0];
