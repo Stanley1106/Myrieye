@@ -47,6 +47,40 @@ stop_server()
     SRV_PID=
 }
 
+AGENT_PIDS=
+
+# start_agent <machine_id> [extra agent flags...]: real agent in the background, logging to
+# $TMP/agent-<machine_id>.log. Sets AGENT_PID.
+start_agent()
+{
+    local mid=$1
+    shift
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --machine-id "$mid" "$@" \
+        2>>"$TMP/agent-$mid.log" &
+    AGENT_PID=$!
+    AGENT_PIDS="$AGENT_PIDS $AGENT_PID"
+}
+
+stop_agents()
+{
+    for p in $AGENT_PIDS; do
+        kill -TERM "$p" 2>/dev/null
+        wait "$p" 2>/dev/null
+    done
+    AGENT_PIDS=
+}
+
+# wait_log <file> <regex> <seconds>: 0 once the file has a matching line.
+wait_log()
+{
+    local i
+    for i in $(seq $(($3 * 10))); do
+        grep -qE "$2" "$1" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 assert_no_ipc()
 {
     [ ! -e "/dev/shm$SHM" ] || fail "shared memory /dev/shm$SHM left behind"
@@ -55,6 +89,7 @@ assert_no_ipc()
 
 cleanup()
 {
+    stop_agents
     if [ -n "$SRV_PID" ]; then
         kill -KILL -- "-$SRV_PID" 2>/dev/null
         wait "$SRV_PID" 2>/dev/null
