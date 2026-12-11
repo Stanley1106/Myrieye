@@ -269,10 +269,18 @@ void console_task_final(struct console *cs, const struct task *t)
             continue;
         }
         *pp = wt->next;
-        struct cclient *cl = wt->cl;
-        reply_task_list(cl, MY_OP_CTL_EXEC_RESP, wt->req_id, wt->n, wt->done, wt->n);
+        reply_task_list(wt->cl, MY_OP_CTL_EXEC_RESP, wt->req_id, wt->n, wt->done, wt->n);
+        wt->cl->reply_ready = 1;
         waiter_free(wt);
-        kick_client(cs, cl);
+    }
+    /* Flush only now: a failed flush closes the client and frees its other waiters, which the
+     * walk above may still have been pointing into. */
+    for (struct cclient *cl = cs->clients, *n; cl; cl = n) {
+        n = cl->next;
+        if (cl->reply_ready) {
+            cl->reply_ready = 0;
+            kick_client(cs, cl);
+        }
     }
 }
 
@@ -385,16 +393,23 @@ static int on_exec(void *ctx, const struct my_hdr *h, const uint8_t *body)
         console_error(cl, h->req_id, MY_ERR_INTERNAL, "out of memory");
         return 0;
     }
+    if (tt_can_create(cs->tt, ids, n) < 0) { /* all or nothing: no partial batches */
+        console_error(cl, h->req_id, MY_ERR_FULL, "task queue full");
+        waiter_free(wt);
+        return 0;
+    }
     uint64_t now = my_now_ms();
     for (uint32_t i = 0; i < n; i++) {
         struct my_host_info hi;
         reg_lookup(cs->reg, ids[i], &hi, NULL, NULL);
         struct task *t =
             tt_create(cs->tt, ids[i], hi.hostname, hi.machine_id, x.command, x.timeout_ms, now);
-        if (!t) {
-            console_error(cl, h->req_id, MY_ERR_FULL, "task queue full");
+        if (!t) { /* out of memory: run what was created rather than strand it */
+            for (uint32_t j = 0; j < i; j++)
+                router_dispatch(cs->rt, ids[j]);
+            console_error(cl, h->req_id, MY_ERR_INTERNAL, "out of memory; see tasks");
             waiter_free(wt);
-            return 0; /* tasks created so far stay queued */
+            return 0;
         }
         wt->ids[wt->n++] = t->id;
     }

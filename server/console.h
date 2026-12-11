@@ -19,6 +19,7 @@ struct cclient {
     struct conn c;
     struct console *cs;
     uint32_t events;
+    int reply_ready; /* a waiter finished; flushed after the waiter list walk */
     struct cclient *prev, *next;
 };
 
