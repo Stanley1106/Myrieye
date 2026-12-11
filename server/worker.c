@@ -78,6 +78,8 @@ static void set_events(struct worker *w, struct wconn *wc)
 /* Closes a connection. A helloed host goes offline only if this connection still owns it. */
 static void close_conn(struct worker *w, struct wconn *wc)
 {
+    if (wc->dead)
+        return;
     if (wc->c.tx.len)
         conn_flush(&wc->c); /* best effort: deliver a final ERROR frame */
     if (wc->helloed && reg_host_down(w->reg, wc->host_id, wc->gen) == 0) {
@@ -93,8 +95,19 @@ static void close_conn(struct worker *w, struct wconn *wc)
         wc->next->prev = wc->prev;
     MY_DEBUG("conn %u closed", wc->c.id);
     conn_free(&wc->c);
-    free(wc);
     atomic_fetch_sub(&w->reg->sh->active_conns, 1);
+    wc->dead = 1;
+    wc->next = w->graveyard;
+    w->graveyard = wc;
+}
+
+static void free_graveyard(struct worker *w)
+{
+    while (w->graveyard) {
+        struct wconn *wc = w->graveyard;
+        w->graveyard = wc->next;
+        free(wc);
+    }
 }
 
 /* ---- frame dispatch ---------------------------------------------------- */
@@ -120,6 +133,8 @@ static int on_frame(struct conn *c, const struct my_hdr *h, const uint8_t *body,
 static void on_conn_event(struct worker *w, struct wconn *wc, uint32_t ev)
 {
     int why = 0;
+    if (wc->dead) /* closed by an earlier event in this batch */
+        return;
     if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
         if (conn_on_readable(&wc->c, on_frame, wc, &why) < 0) {
             if (why < 0 && why != -1)
@@ -332,12 +347,14 @@ void worker_main(int idx, int ipc_fd, int listen_fd, struct registry *reg,
                 on_conn_event(&w, tag, evs[i].events);
             }
         }
+        free_graveyard(&w);
     }
 
     while (w.conns) {
         w.conns->helloed = 0; /* shutting down: the registry is about to go away */
         close_conn(&w, w.conns);
     }
+    free_graveyard(&w);
     close(w.epfd);
     close(w.sigfd);
     close(w.timerfd);
