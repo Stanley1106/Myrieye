@@ -92,7 +92,7 @@ silent for 3 intervals is closed and the host goes offline.
 | `0x0101` | CTL_HOSTS | 8 | page_req (`filter_host_id` unused) |
 | `0x8101` | CTL_HOSTS_RESP | 1 MiB | list of host_info (at most 1024 per page) |
 | `0x0102` | CTL_EXEC | 20584 | `u32 timeout_ms, u8 wait, u8 all, u32 n, n × u32 host_id, str command` |
-| `0x8102` | CTL_EXEC_RESP | 1 MiB | list of task_info; output only for a single-host request with `wait` |
+| `0x8102` | CTL_EXEC_RESP | 1 MiB | list of task_info; output only for a single-host request with `wait`; for several hosts the command is cut to 80 bytes |
 | `0x0103` | CTL_STATS | 0 | — |
 | `0x8103` | CTL_STATS_RESP | 128 | 9 × `u64`: total_frames, hellos, heartbeats, execs, active_conns, hosts_known, hosts_online, tasks_queued, tasks_running |
 | `0x0104` | CTL_TASKS | 12 | page_req |

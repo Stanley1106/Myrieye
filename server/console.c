@@ -252,7 +252,7 @@ void console_task_final(struct console *cs, const struct task *t)
         int hit = 0;
         for (uint32_t i = 0; i < wt->n; i++)
             if (wt->ids[i] == t->id && wt->done[i].task_id == 0) {
-                task_info(t, &wt->done[i], 0, MY_MAX_CMD);
+                task_info(t, &wt->done[i], 0, wt->n == 1 ? MY_MAX_CMD : CONSOLE_CMD_LIST_MAX);
                 if (wt->with_output && t->out_len) {
                     wt->out = malloc(t->out_len);
                     if (wt->out) {
@@ -426,7 +426,8 @@ static int on_exec(void *ctx, const struct my_hdr *h, const uint8_t *body)
         return 0;
     }
     for (uint32_t i = 0; i < wt->n; i++)
-        task_info(tt_get(cs->tt, wt->ids[i]), &wt->done[i], 0, MY_MAX_CMD);
+        task_info(tt_get(cs->tt, wt->ids[i]), &wt->done[i], 0,
+                  n == 1 ? MY_MAX_CMD : CONSOLE_CMD_LIST_MAX);
     int rc = reply_task_list(cl, MY_OP_CTL_EXEC_RESP, h->req_id, wt->n, wt->done, wt->n);
     waiter_free(wt);
     return rc;
