@@ -67,11 +67,28 @@ static void test_wall_iso8601(void)
     T_EQ_STR(b, "2026-12-11T14:03:05.123Z");
 }
 
+static void dirty_stack(void)
+{
+    volatile char junk[512];
+    for (size_t i = 0; i < sizeof junk; i++)
+        junk[i] = (char)0xAA;
+}
+
+static void test_wall_iso8601_writes_no_garbage(void)
+{
+    char b[32];
+    memset(b, 0, sizeof b);
+    dirty_stack();
+    my_wall_iso8601(0, b);
+    for (size_t i = 24; i < sizeof b; i++)
+        T_EQ_U((unsigned char)b[i], 0u);
+}
+
 static void test_clock_monotonic(void)
 {
     uint64_t a = my_now_us(), b = my_now_us();
     T_ASSERT(b >= a);
-    T_ASSERT(my_now_ms() > 0 || my_now_us() > 0);
+    T_ASSERT(my_now_ms() <= my_now_us() / 1000u + 1u);
     T_ASSERT(my_wall_ms() > 1700000000000ULL);
 }
 
@@ -81,6 +98,7 @@ int main(void)
     T_RUN(test_log_level_filter);
     T_RUN(test_log_truncates_long);
     T_RUN(test_wall_iso8601);
+    T_RUN(test_wall_iso8601_writes_no_garbage);
     T_RUN(test_clock_monotonic);
     T_DONE();
 }
