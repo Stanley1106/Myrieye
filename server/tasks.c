@@ -216,6 +216,19 @@ void tt_tick(struct task_table *tt, uint64_t now_mono)
     }
 }
 
+int tt_can_create(struct task_table *tt, const uint32_t *host_ids, uint32_t n)
+{
+    if (tt->live.n + n > TASK_MAX_LIVE)
+        goto full;
+    for (uint32_t i = 0; i < n; i++)
+        if (unfinished_for(tt, host_ids[i]) >= TASK_MAX_QUEUED_PER_HOST)
+            goto full;
+    return 0;
+full:
+    errno = ENOSPC;
+    return -1;
+}
+
 uint16_t tt_queued_for(struct task_table *tt, uint32_t host_id)
 {
     uint16_t n = 0;

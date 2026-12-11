@@ -41,6 +41,8 @@ struct task *tt_create(struct task_table *tt, uint32_t host_id, const char *host
                        const char *machine_id, const char *command, uint32_t timeout_ms,
                        uint64_t now_mono);
 struct task *tt_get(struct task_table *tt, uint32_t id);
+/* 0 when one task for each of the n distinct hosts fits; -1 with errno ENOSPC otherwise. */
+int tt_can_create(struct task_table *tt, const uint32_t *host_ids, uint32_t n);
 /* Oldest QUEUED task for the host, or NULL if none or one is already SENT. */
 struct task *tt_next_for_host(struct task_table *tt, uint32_t host_id);
 struct task *tt_running_for(struct task_table *tt, uint32_t host_id); /* the SENT task, or NULL */
