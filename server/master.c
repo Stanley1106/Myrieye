@@ -11,12 +11,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "console.h"
 #include "ipc.h"
 #include "myrieye/clock.h"
 #include "myrieye/log.h"
 #include "myrieye/net.h"
 #include "myrieye/proto.h"
 #include "registry.h"
+#include "tasks.h"
 #include "worker.h"
 
 #define MAX_EVENTS 32
@@ -31,6 +33,8 @@ struct master {
     struct registry reg;
     int listen_fd, console_fd, epfd, sigfd;
     struct wslot workers[SRV_MAX_WORKERS];
+    struct task_table *tt;
+    struct console *cs;
     int stopping;
 };
 
@@ -129,6 +133,22 @@ static void on_worker_msg(struct master *m, struct wslot *s)
     my_buf_free(&scratch);
 }
 
+static int is_worker(struct master *m, const void *ptr)
+{
+    return ptr >= (void *)m->workers && ptr < (void *)(m->workers + SRV_MAX_WORKERS);
+}
+
+/* Dispatches one epoll event that is not the signalfd. */
+static void on_event(struct master *m, void *ptr, uint32_t events)
+{
+    if (ptr == &tag_console)
+        console_accept(m->cs, m->console_fd);
+    else if (is_worker(m, ptr))
+        on_worker_msg(m, ptr);
+    else if (console_owns(m->cs, ptr))
+        console_on_event(m->cs, ptr, events);
+}
+
 static void kill_all(struct master *m, int sig)
 {
     for (int i = 0; i < m->cfg->workers; i++)
@@ -161,7 +181,7 @@ static void shutdown_workers(struct master *m)
                     MY_WARN("second signal: killing workers now");
                     deadline = 0;
                 }
-        } else if (n == 1 && ev.data.ptr != &tag_console) {
+        } else if (n == 1 && is_worker(m, ev.data.ptr)) {
             on_worker_msg(m, ev.data.ptr);
         }
     }
@@ -201,13 +221,22 @@ static int setup(struct master *m)
         MY_ERROR("console socket %s: %s", m->cfg->sock_path, strerror(errno));
         return -1;
     }
+    m->tt = tt_new(NULL, NULL);
+    m->cs = m->tt ? console_new(&m->reg, m->tt, m->epfd) : NULL;
+    if (!m->cs)
+        return -1;
     struct epoll_event e = {.events = EPOLLIN, .data.ptr = &tag_sig};
-    epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->sigfd, &e);
+    struct epoll_event ec = {.events = EPOLLIN, .data.ptr = &tag_console};
+    if (epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->sigfd, &e) < 0 ||
+        epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->console_fd, &ec) < 0)
+        return -1;
     return 0;
 }
 
 static void cleanup(struct master *m)
 {
+    console_free(m->cs);
+    tt_free(m->tt);
     if (m->console_fd >= 0) {
         close(m->console_fd);
         unlink(m->cfg->sock_path);
@@ -260,7 +289,7 @@ int master_run(const struct srv_config *c)
                     }
                 }
             } else {
-                on_worker_msg(&m, evs[i].data.ptr);
+                on_event(&m, evs[i].data.ptr, evs[i].events);
             }
         }
     }
