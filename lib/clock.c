@@ -33,6 +33,6 @@ void my_wall_iso8601(uint64_t wall_ms, char out[32])
     snprintf(buf, sizeof buf, "%04d-%02d-%02dT%02d:%02d:%02d.%03uZ", tm.tm_year + 1900,
              tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
              (unsigned)(wall_ms % 1000u));
-    memcpy(out, buf, 31);
-    out[31] = '\0';
+    memset(out, 0, 32);
+    memcpy(out, buf, strnlen(buf, 31));
 }
