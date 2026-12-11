@@ -43,6 +43,7 @@ struct task *tt_create(struct task_table *tt, uint32_t host_id, const char *host
 struct task *tt_get(struct task_table *tt, uint32_t id);
 /* Oldest QUEUED task for the host, or NULL if none or one is already SENT. */
 struct task *tt_next_for_host(struct task_table *tt, uint32_t host_id);
+struct task *tt_running_for(struct task_table *tt, uint32_t host_id); /* the SENT task, or NULL */
 void tt_mark_sent(struct task_table *tt, struct task *t, uint32_t gen, uint64_t now_mono);
 int tt_finish(struct task_table *tt, uint32_t task_id,
               const struct my_exec_result *r); /* -1 if the task is not SENT (late result) */
