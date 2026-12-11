@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build-test:
     runs-on: ubuntu-22.04
@@ -16,7 +19,23 @@ jobs:
         run: make test
       - name: Integration tests
         run: make integration
-      - name: Unit tests with sanitizers
-        run: make clean && make SAN=1 -j test
-      - name: Integration tests with sanitizers
+
+  sanitizers:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with ASan and UBSan
+        run: make SAN=1 -j
+      - name: Unit tests
+        run: make SAN=1 test
+      - name: Integration tests
         run: make SAN=1 integration
+
+  format:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format 14
+        run: sudo apt-get update && sudo apt-get install -y clang-format-14
+      - name: Check format
+        run: make format-check
