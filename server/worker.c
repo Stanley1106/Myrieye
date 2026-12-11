@@ -81,7 +81,7 @@ static void close_conn(struct worker *w, struct wconn *wc)
     if (wc->c.tx.len)
         conn_flush(&wc->c); /* best effort: deliver a final ERROR frame */
     if (wc->helloed && reg_host_down(w->reg, wc->host_id, wc->gen) == 0) {
-        MY_INFO("host %u offline", wc->host_id);
+        MY_INFO("offline host_id=%u gen=%u", wc->host_id, wc->gen);
         worker_notify_host(w, MY_OP_ROUTE_HOST_DOWN, wc->host_id, wc->gen);
     }
     epoll_ctl(w->epfd, EPOLL_CTL_DEL, wc->c.fd, NULL);
