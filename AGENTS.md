@@ -1,0 +1,54 @@
+# Myrieye
+
+## Project
+- Myrieye is a multi-process endpoint management server with a custom binary protocol, written in C11 as a course final project.
+- Three binaries: the server (master plus workers), the agent (runs on managed endpoints), and the CLI client. All link against `libmyrieye.so`.
+- Architecture: `docs/ARCHITECTURE.md`. Wire protocol: `docs/PROTOCOL.md`.
+
+## Commands
+- Build: `make`
+- All unit tests: `make test`
+- One unit test: `make test T=test_proto`
+- Unit tests with sanitizers: `make SAN=1 test`
+- Integration tests: `make integration`
+- One integration case: `tests/integration.sh <case>`
+- Format: `make format`
+- Check format: `make format-check`
+- Clean leftovers after a crash: `rm -f /dev/shm/myrieye-* /tmp/myrieye-*.sock`
+
+## Always
+- Prefix every library symbol with `my_` and put the public API under `include/myrieye/`.
+- Return 0 on success and -1 with `errno` set on failure.
+- Write and read wire fields with explicit big-endian put/get helpers. Never memcpy structs to the wire.
+- Validate every length field before allocating or copying.
+- A new opcode updates `MY_OPCODES`, `docs/PROTOCOL.md`, and adds a round-trip test in the same PR.
+- Extension modules use their reserved opcode range: 0x0300 file transfer, 0x0400 auto-update, 0x0500 security, 0x0600 groups/alerts. Each adds one handler file and one table entry.
+- Update this file in the same PR as any build, layout, or workflow change.
+- When an agent repeats a mistake, add a rule here.
+
+## Ask first
+- Changing the body layout of an existing opcode.
+- Changing the shared-memory layout (this must bump `layout`).
+- Touching another module's opcode range or handler files.
+- Changing CI or the repository ruleset.
+
+## Never
+- Push or force-push to `main`.
+- Commit `docs/superpowers/`, `*.env`, tokens, or personal notes.
+- Add a third-party dependency.
+- Use HTTP, WebSocket, or any existing application protocol.
+
+## Gotchas
+- clang-format is pinned to version 14 (the Ubuntu 22.04 package). Other versions format differently.
+- Ctrl-C sends SIGINT to the whole process group: workers ignore it, the master shuts down.
+- WSL usually has no systemd, so service checks are skipped there.
+- Binaries find `libmyrieye.so` through RUNPATH `$ORIGIN/../lib`.
+
+## Git
+- Branch from `main` as `feat/...`, `fix/...`, `docs/...`, `ci/...`, or `build/...`.
+- Commit subject is `type: summary` where type is one of `feat|fix|docs|test|refactor|build|ci|chore`. Use the imperative, at most 72 characters, one logical change per commit. Examples: `feat: add heartbeat handler`, `fix: close conn on bad crc`.
+- Open a PR and merge with Rebase and merge only.
+- No AI co-author or attribution trailers (`Co-Authored-By: Claude...`, "Generated with ...") in commits or PR bodies.
+
+## Done means
+- `make test`, `make SAN=1 test`, `make integration`, and `make format-check` all pass.
