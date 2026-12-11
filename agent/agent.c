@@ -4,17 +4,26 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "backoff.h"
+#include "exec.h"
 #include "myrieye/clock.h"
 #include "myrieye/dispatch.h"
 #include "myrieye/log.h"
 #include "session.h"
 #include "sysinfo.h"
+
+/* One EXEC request waiting for the exec thread. */
+struct job {
+    uint32_t req_id, sess_gen;
+    struct my_exec ex;
+    struct job *next;
+};
 
 struct real {
     const struct agent_config *cfg;
@@ -23,7 +32,9 @@ struct real {
     pthread_cond_t cv; /* CLOCK_MONOTONIC */
     int stop;          /* SIGINT/SIGTERM received */
     struct session *cur;
-    int alive; /* cur is usable */
+    int alive;         /* cur is usable */
+    uint32_t sess_gen; /* bumped for every session; results go only to their own session */
+    struct job *jobs_head, *jobs_tail; /* FIFO, guarded by mu, signalled on cv */
     sigset_t sigs;
 };
 
@@ -46,9 +57,34 @@ static int rx_error(void *ctx, const struct my_hdr *h, const uint8_t *body)
     return 0;
 }
 
+static int rx_exec(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    struct real *r = ctx;
+    struct job *j = calloc(1, sizeof *j);
+    if (!j)
+        return 0;
+    if (my_dec_exec(body, h->body_len, &j->ex) < 0) {
+        MY_WARN("malformed EXEC request %u", h->req_id);
+        free(j);
+        return 0;
+    }
+    j->req_id = h->req_id;
+    pthread_mutex_lock(&r->mu);
+    j->sess_gen = r->sess_gen;
+    if (r->jobs_tail)
+        r->jobs_tail->next = j;
+    else
+        r->jobs_head = j;
+    r->jobs_tail = j;
+    pthread_cond_broadcast(&r->cv);
+    pthread_mutex_unlock(&r->mu);
+    return 0;
+}
+
 static const struct my_handler agent_rx[] = {
     {MY_OP_HEARTBEAT_ACK, rx_heartbeat_ack},
     {MY_OP_ERROR, rx_error},
+    {MY_OP_EXEC, rx_exec},
 };
 
 /* ---- threads ----------------------------------------------------------- */
@@ -120,6 +156,72 @@ static void *heartbeat_thread(void *arg)
     return NULL;
 }
 
+/* Runs queued EXEC jobs one at a time and sends each result to the session it came from. */
+static void *exec_thread(void *arg)
+{
+    struct real *r = arg;
+    struct my_buf b;
+    my_buf_init(&b, MY_HDR_LEN + MY_MAX_BODY);
+    pthread_mutex_lock(&r->mu);
+    for (;;) {
+        while (!r->stop && !r->jobs_head)
+            pthread_cond_wait(&r->cv, &r->mu);
+        if (r->stop)
+            break;
+        struct job *j = r->jobs_head;
+        r->jobs_head = j->next;
+        if (!r->jobs_head)
+            r->jobs_tail = NULL;
+        pthread_mutex_unlock(&r->mu);
+
+        MY_INFO("exec task=%u: %s", j->ex.task_id, j->ex.command);
+        struct exec_out o;
+        struct my_exec_result res = {.task_id = j->ex.task_id};
+        if (exec_run(j->ex.command, j->ex.timeout_ms, &o) == 0) {
+            res.exit_code = o.exit_code;
+            res.flags = o.flags;
+            res.duration_ms = o.duration_ms;
+            res.out = o.out;
+            res.out_len = o.out_len;
+        } else {
+            static const char msg[] = "agent: cannot start command\n";
+            MY_WARN("task %u: cannot start command: %s", j->ex.task_id, strerror(errno));
+            memset(&o, 0, sizeof o);
+            res.exit_code = 127;
+            res.out = (const uint8_t *)msg;
+            res.out_len = sizeof msg - 1;
+        }
+        MY_INFO("task %u finished: exit=%d flags=%u in %u ms", res.task_id, res.exit_code,
+                res.flags, res.duration_ms);
+        my_buf_clear(&b);
+        int enc = my_enc_exec_result(&b, &res);
+        exec_out_free(&o);
+
+        pthread_mutex_lock(&r->mu);
+        /* hold mu so the session cannot be closed under us */
+        if (enc == 0 && r->alive && r->sess_gen == j->sess_gen &&
+            session_send(r->cur, MY_OP_EXEC_RESULT, j->req_id, &b) < 0) {
+            MY_WARN("cannot send result of task %u: %s", res.task_id, strerror(errno));
+            kick_locked(r);
+        }
+        free(j);
+    }
+    pthread_mutex_unlock(&r->mu);
+    my_buf_free(&b);
+    return NULL;
+}
+
+/* Drops jobs from a session that has ended; the server fails those tasks itself. */
+static void drop_jobs_locked(struct real *r)
+{
+    while (r->jobs_head) {
+        struct job *j = r->jobs_head;
+        r->jobs_head = j->next;
+        free(j);
+    }
+    r->jobs_tail = NULL;
+}
+
 /* ---- main loop --------------------------------------------------------- */
 
 /* Sleeps up to ms; returns 1 if a stop was requested. */
@@ -141,6 +243,7 @@ static void run_session(struct real *r, struct session *s)
     pthread_mutex_lock(&r->mu);
     r->cur = s;
     r->alive = !r->stop;
+    r->sess_gen++;
     pthread_mutex_unlock(&r->mu);
     if (pthread_create(&hb, NULL, heartbeat_thread, r) != 0) {
         MY_ERROR("cannot start heartbeat thread");
@@ -174,6 +277,7 @@ out:
     pthread_mutex_lock(&r->mu);
     r->cur = NULL;
     r->alive = 0;
+    drop_jobs_locked(r);
     pthread_mutex_unlock(&r->mu);
 }
 
@@ -201,9 +305,15 @@ int agent_run_real(const struct agent_config *c)
     sigaddset(&r.sigs, SIGTERM);
     pthread_sigmask(SIG_BLOCK, &r.sigs, NULL);
     signal(SIGPIPE, SIG_IGN);
-    pthread_t st;
+    pthread_t st, et;
     if (pthread_create(&st, NULL, signal_thread, &r) != 0)
         return 1;
+    if (pthread_create(&et, NULL, exec_thread, &r) != 0) {
+        MY_ERROR("cannot start exec thread");
+        pthread_kill(st, SIGTERM);
+        pthread_join(st, NULL);
+        return 1;
+    }
 
     unsigned seed = (unsigned)(my_now_us() ^ (uint64_t)getpid());
     uint32_t delay = 0;
@@ -226,6 +336,10 @@ int agent_run_real(const struct agent_config *c)
             break;
     }
     pthread_join(st, NULL);
+    pthread_join(et, NULL);
+    pthread_mutex_lock(&r.mu);
+    drop_jobs_locked(&r);
+    pthread_mutex_unlock(&r.mu);
     pthread_cond_destroy(&r.cv);
     pthread_mutex_destroy(&r.mu);
     MY_INFO("agent stopped");
