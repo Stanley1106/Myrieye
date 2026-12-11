@@ -198,11 +198,11 @@ int tt_finish(struct task_table *tt, uint32_t task_id, const struct my_exec_resu
 
 void tt_fail_running(struct task_table *tt, uint32_t host_id, uint16_t code)
 {
-    for (struct task *t = tt->live.head, *n; t; t = n) {
-        n = t->next;
-        if (t->host_id == host_id && t->state == MY_TASK_SENT)
-            finalize(tt, t, MY_TASK_FAILED, code);
-    }
+    /* A host runs one task at a time. Stop after it: finalizing lets the callback dispatch the
+     * next queued task, which must not be failed in the same pass. */
+    struct task *t = tt_running_for(tt, host_id);
+    if (t)
+        finalize(tt, t, MY_TASK_FAILED, code);
 }
 
 void tt_tick(struct task_table *tt, uint64_t now_mono)

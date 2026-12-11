@@ -19,6 +19,17 @@ static void on_change(void *ctx, const struct task *t)
     n_events++;
 }
 
+/* Re-dispatches like the router: a final state sends the host's next queued task. */
+static void redispatch(void *ctx, const struct task *t)
+{
+    struct task_table *tt = *(struct task_table **)ctx;
+    if (tt_is_final(t->state)) {
+        struct task *next = tt_next_for_host(tt, t->host_id);
+        if (next)
+            tt_mark_sent(tt, next, 1, 0);
+    }
+}
+
 static struct task *mk(struct task_table *tt, uint32_t host, const char *cmd, uint64_t now)
 {
     return tt_create(tt, host, "h", "m", cmd, 1000, now);
@@ -203,6 +214,20 @@ static void test_audit_line_escaping(void)
     tt_free(tt);
 }
 
+static void test_tt_fail_running_only_the_running_task(void)
+{
+    struct task_table *tt = NULL;
+    tt = tt_new(redispatch, &tt);
+    struct task *a = mk(tt, 7, "a", 0), *b = mk(tt, 7, "b", 0), *c = mk(tt, 7, "c", 0);
+    uint32_t ia = a->id, ib = b->id, ic = c->id;
+    tt_mark_sent(tt, a, 1, 0);
+    tt_fail_running(tt, 7, MY_ERR_DISCONNECTED);
+    T_EQ_I(tt_get(tt, ia)->state, MY_TASK_FAILED);
+    T_EQ_I(tt_get(tt, ib)->state, MY_TASK_SENT); /* dispatched next, must stay running */
+    T_EQ_I(tt_get(tt, ic)->state, MY_TASK_QUEUED);
+    tt_free(tt);
+}
+
 int main(void)
 {
     T_RUN(test_tt_fifo_per_host);
@@ -215,6 +240,7 @@ int main(void)
     T_RUN(test_tt_events);
     T_RUN(test_tt_page_filter);
     T_RUN(test_tt_running_for);
+    T_RUN(test_tt_fail_running_only_the_running_task);
     T_RUN(test_audit_line_escaping);
     T_DONE();
 }
