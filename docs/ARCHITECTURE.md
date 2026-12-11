@@ -1,0 +1,147 @@
+# Myrieye architecture
+
+Myrieye is an endpoint management center: many agents connect to one server, the server
+records each machine's status, and an operator runs commands on machines through a local
+CLI. Wire formats are in [PROTOCOL.md](PROTOCOL.md).
+
+## Processes
+
+```
+                       ┌────────────── myrieyed ───────────────┐
+ myrieye-ctl ──UDS────▶│ master  (signalfd, console, router,    │
+ (operator, local)     │          supervisor, audit log)        │
+                       │   │ socketpair SEQPACKET ×N            │
+                       │   ▼                                    │
+ myrieye-agent ─TCP───▶│ worker 0..N-1 (epoll, agent conns)     │
+ (real or --sim N)     │        ▲                               │
+                       │        └── shm: host registry + stats ─┘
+                       └────────────────────────────────────────┘
+```
+
+- **Master** (`server/master.c`): creates the IPC objects and the listen sockets, forks the
+  workers (prefork), supervises and respawns them, serves the operator console
+  (`server/console.c`), owns the task table (`server/tasks.c`) and routes tasks to workers
+  (`server/router.c`). Every task state change goes to the audit log (`server/audit.c`).
+- **Workers** (`server/worker.c`): each runs its own epoll loop. All workers share one TCP
+  listen socket registered with `EPOLLEXCLUSIVE`, so a new connection wakes one worker, and
+  connections waiting in the queue survive a worker crash. Agent frames are handled by the
+  opcode table in `server/agent_handlers.c`.
+- **Agent** (`agent/`): one process per managed machine, with a reader thread, a heartbeat
+  thread, an exec thread and a signal thread. `--sim N` runs N simulated agents, one thread
+  and one connection each, and prints latency and throughput.
+- **ctl** (`console/`): one request per run over the master's Unix socket.
+- **libmyrieye.so** (`lib/`, `include/myrieye/`): framing, CRC32, body codecs, buffers,
+  socket helpers, logging, clocks. All three binaries link it.
+
+## IPC
+
+| Mechanism | Between | Carries |
+|---|---|---|
+| POSIX shared memory `/myrieye-<uid>` (`server/registry.c`) | master and every worker | host registry (4096 slots: identity, metrics, online, owning worker, generation) and atomic counters for `stats` |
+| Robust process-shared mutex in that segment | master and every worker | guards the registry; a process that dies holding it is detected (`EOWNERDEAD`) and the lock is recovered |
+| `socketpair(AF_UNIX, SOCK_SEQPACKET)`, one per worker (`server/ipc.c`) | master and one worker | ROUTE_EXEC, ROUTE_EXEC_RESULT, ROUTE_HOST_UP / DOWN, SHUTDOWN: one frame per message |
+| Unix domain socket, mode 0600 | ctl and master | operator requests; only the owning user can connect |
+| TCP | agent and worker | HELLO, HEARTBEAT, EXEC, EXEC_RESULT |
+
+`host_id` encodes its registry slot, so a heartbeat finds its host in O(1). Each HELLO bumps
+the slot's **generation**. A worker's 1 s sweep closes any connection whose generation no
+longer matches, so when a machine reconnects through another worker the stale connection is
+dropped without any message between workers.
+
+## Running a command
+
+1. `myrieye-ctl exec 2 df -h` sends CTL_EXEC to the master.
+2. The console creates one task per host (QUEUED) and asks the router to dispatch.
+3. If the host is online and idle, the router looks up the owning worker and generation in
+   the registry, sends ROUTE_EXEC, and marks the task SENT.
+4. The worker finds the connection with that host and generation and sends EXEC. If the
+   connection is gone, it replies ROUTE_HOST_DOWN so the master fails the task.
+5. The agent's exec thread runs `/bin/sh -c` in a new process group, kills the whole group
+   at the timeout, keeps at most 64 KiB of output, and sends EXEC_RESULT.
+6. The worker forwards ROUTE_EXEC_RESULT; the master finishes the task, writes the audit
+   line, answers a waiting ctl, and dispatches the host's next queued task.
+
+### Task states
+
+```
+            dispatch                 EXEC_RESULT
+  QUEUED ───────────────▶ SENT ─────────────────────▶ DONE
+    │                       │
+    │ 300 s in queue        ├── deadline (timeout + 2 s) ──▶ TIMEOUT
+    ▼                       ├── host disconnected ─────────▶ FAILED (DISCONNECTED)
+  EXPIRED                   └── worker crashed ────────────▶ FAILED (WORKER_DIED)
+```
+
+Each host runs one task at a time, in FIFO order, with at most 64 unfinished tasks per host.
+Tasks for an offline host wait in the queue and are sent when it reconnects. The master
+keeps the last 256 finished tasks for `tasks` / `task`; the audit log keeps everything as
+TSV: time, task id, machine id, hostname, state, exit code, duration, command.
+
+## Signals and shutdown
+
+- The master blocks SIGINT, SIGTERM and SIGCHLD and reads them through a signalfd in its
+  epoll loop; SIGPIPE is ignored.
+- Workers read only SIGTERM through their own signalfd. SIGINT stays blocked, so Ctrl-C,
+  which reaches the whole process group, is handled by the master alone. Workers also set
+  `PR_SET_PDEATHSIG` so they exit if the master is killed.
+- On SIGINT or SIGTERM the master disconnects ctl clients, sends SHUTDOWN to every worker,
+  and reaps them for up to 5 s. A second signal, or the deadline, sends SIGKILL to the rest.
+  Then it unlinks the shared memory and the socket file and exits 0.
+
+## Reliability
+
+| Mechanism | Where |
+|---|---|
+| Heartbeat; a host silent for 3 intervals goes offline | agent heartbeat thread, worker sweep |
+| Agent reconnect with exponential backoff (1 s doubling to 30 s, ±20 % jitter) | `agent/backoff.c` |
+| Handshake and request timeouts: HELLO within 5 s, EXEC deadline, I/O timeouts in agent and ctl | worker sweep, task table, `my_set_timeouts` |
+| Graceful shutdown releasing every IPC object | master |
+| Worker respawn with backoff (1 s doubling to 30 s; reset after 60 s alive); its hosts go offline and their running tasks fail | master |
+| Robust mutex recovery after a crash inside the registry lock | `server/registry.c` |
+| Stale shared memory or socket from a killed server is replaced; a live server is never replaced | master startup |
+| Oversized or corrupt frames close the connection before the body is buffered | `my_frame_parse` |
+
+## Course requirement mapping
+
+| Course requirement | Where it lives |
+|---|---|
+| Client multi-threaded, ≥100 concurrent connections | `myrieye-agent --sim N`: one thread per simulated agent |
+| Latency/throughput stats (bonus) | Simulator: connect and RTT histograms (p50/p95/p99/max), messages/s |
+| Server multi-process (prefork / master-worker) | `myrieyed`: master + N preforked workers |
+| IPC for state sync | Shared-memory registry + robust mutex + atomics; SEQPACKET master↔worker; Unix socket for ctl |
+| Custom protocol with header + body | 20-byte header, [PROTOCOL.md](PROTOCOL.md) |
+| Library shared by client and server | `libmyrieye.so` |
+| Security (≥1) | CRC32 on every frame; agent token handshake; console limited by socket mode 0600 |
+| Reliability (≥1) | Heartbeat, reconnect, graceful shutdown, timeouts, worker respawn |
+| GitHub + Makefile | top-level `Makefile`, CI in `.github/workflows/ci.yml` |
+
+## Extension modules
+
+Each module owns an opcode range and adds handler files; it does not edit another module's
+files.
+
+| Module | Scope | Opcodes | Depends on |
+|---|---|---|---|
+| File transfer | push / pull files, chunked, per-chunk and whole-file checksum | `0x0300` | — |
+| Auto-update | server pushes a new agent binary; verify, replace, restart | `0x0400` | file transfer |
+| Security hardening | payload encryption (header flag bit 0), per-host tokens, agent verifies the server | `0x0500` | — |
+| Groups and alerts | host tags, exec by group, disk and offline alerts | `0x0600` | — |
+
+Known limits of the base, and why security hardening should land first: one shared agent
+token, so a token holder can claim any machine id; the agent does not verify the server
+while it runs commands as root; payloads are not encrypted. Two agents started with the same
+machine id take the slot from each other on every reconnect.
+
+## Adding a handler
+
+1. Define the opcode and body as described in [PROTOCOL.md](PROTOCOL.md#adding-an-opcode).
+2. Write the handler with the signature
+   `int fn(void *ctx, const struct my_hdr *h, const uint8_t *body)`:
+   - agent frames in the worker: `ctx` is the `struct wconn *`; reply with `wconn_reply` or
+     `wconn_error`;
+   - ctl requests in the master: `ctx` is the `struct cclient *`; reply with `console_reply`
+     or `console_error`;
+   - server frames in the agent: `ctx` is the agent's state; add to `agent_rx[]`.
+3. Put it in its own file (for example `server/file_handlers.c`) and add one line to the
+   table. Return -1 only to close the connection.
+4. Add a unit test for the body codec and an integration case in `tests/integration.sh`.
