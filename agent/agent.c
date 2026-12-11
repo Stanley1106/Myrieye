@@ -1,0 +1,233 @@
+#include "agent.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "backoff.h"
+#include "myrieye/clock.h"
+#include "myrieye/dispatch.h"
+#include "myrieye/log.h"
+#include "session.h"
+#include "sysinfo.h"
+
+struct real {
+    const struct agent_config *cfg;
+    struct my_hello hello;
+    pthread_mutex_t mu;
+    pthread_cond_t cv; /* CLOCK_MONOTONIC */
+    int stop;          /* SIGINT/SIGTERM received */
+    struct session *cur;
+    int alive; /* cur is usable */
+    sigset_t sigs;
+};
+
+/* ---- frames from the server -------------------------------------------- */
+
+static int rx_heartbeat_ack(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    (void)ctx;
+    (void)h;
+    (void)body;
+    return 0;
+}
+
+static int rx_error(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    struct my_error e;
+    (void)ctx;
+    if (my_dec_error(body, h->body_len, &e) == 0)
+        MY_WARN("server error %s: %s", my_err_name(e.code), e.msg);
+    return 0;
+}
+
+static const struct my_handler agent_rx[] = {
+    {MY_OP_HEARTBEAT_ACK, rx_heartbeat_ack},
+    {MY_OP_ERROR, rx_error},
+};
+
+/* ---- threads ----------------------------------------------------------- */
+
+static void deadline_in(struct timespec *ts, uint32_t ms)
+{
+    clock_gettime(CLOCK_MONOTONIC, ts);
+    ts->tv_sec += ms / 1000;
+    ts->tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts->tv_nsec >= 1000000000L) {
+        ts->tv_sec++;
+        ts->tv_nsec -= 1000000000L;
+    }
+}
+
+/* Wakes everything that waits on the current session or the stop flag. Caller holds mu. */
+static void kick_locked(struct real *r)
+{
+    if (r->cur && r->alive)
+        shutdown(r->cur->fd, SHUT_RDWR);
+    r->alive = 0;
+    pthread_cond_broadcast(&r->cv);
+}
+
+static void *signal_thread(void *arg)
+{
+    struct real *r = arg;
+    int sig;
+    sigwait(&r->sigs, &sig);
+    MY_INFO("%s received, stopping", strsignal(sig));
+    pthread_mutex_lock(&r->mu);
+    r->stop = 1;
+    kick_locked(r);
+    pthread_mutex_unlock(&r->mu);
+    return NULL;
+}
+
+static void *heartbeat_thread(void *arg)
+{
+    struct real *r = arg;
+    struct cpu_sample cpu = {0, 0};
+    struct my_metrics m;
+    struct my_buf b;
+    uint32_t req = 1;
+    my_buf_init(&b, 64);
+    sysinfo_metrics(&cpu, &m); /* prime the CPU sample */
+    pthread_mutex_lock(&r->mu);
+    struct session *s = r->cur;
+    while (r->alive) {
+        struct timespec ts;
+        deadline_in(&ts, s->hb_interval_ms);
+        while (r->alive && pthread_cond_timedwait(&r->cv, &r->mu, &ts) != ETIMEDOUT)
+            ;
+        if (!r->alive)
+            break;
+        pthread_mutex_unlock(&r->mu);
+        my_buf_clear(&b);
+        int rc = sysinfo_metrics(&cpu, &m) == 0 ? my_enc_metrics(&b, &m) : -1;
+        if (rc == 0)
+            rc = session_send(s, MY_OP_HEARTBEAT, ++req, &b);
+        pthread_mutex_lock(&r->mu);
+        if (rc < 0 && r->alive) {
+            MY_WARN("heartbeat send failed: %s", strerror(errno));
+            kick_locked(r);
+        }
+    }
+    pthread_mutex_unlock(&r->mu);
+    my_buf_free(&b);
+    return NULL;
+}
+
+/* ---- main loop --------------------------------------------------------- */
+
+/* Sleeps up to ms; returns 1 if a stop was requested. */
+static int wait_or_stop(struct real *r, uint32_t ms)
+{
+    struct timespec ts;
+    deadline_in(&ts, ms);
+    pthread_mutex_lock(&r->mu);
+    while (!r->stop && pthread_cond_timedwait(&r->cv, &r->mu, &ts) != ETIMEDOUT)
+        ;
+    int stop = r->stop;
+    pthread_mutex_unlock(&r->mu);
+    return stop;
+}
+
+static void run_session(struct real *r, struct session *s)
+{
+    pthread_t hb;
+    pthread_mutex_lock(&r->mu);
+    r->cur = s;
+    r->alive = !r->stop;
+    pthread_mutex_unlock(&r->mu);
+    if (pthread_create(&hb, NULL, heartbeat_thread, r) != 0) {
+        MY_ERROR("cannot start heartbeat thread");
+        goto out;
+    }
+    for (;;) {
+        struct my_hdr h;
+        const uint8_t *body;
+        int rc = session_recv(s, &h, &body);
+        if (rc <= 0) {
+            pthread_mutex_lock(&r->mu);
+            if (r->alive)
+                MY_WARN("connection lost: %s", rc == 0    ? "server closed it"
+                                               : rc == -1 ? strerror(errno)
+                                                          : my_parse_strerror(rc + 100));
+            pthread_mutex_unlock(&r->mu);
+            break;
+        }
+        const struct my_handler *hd =
+            my_handler_find(agent_rx, sizeof agent_rx / sizeof *agent_rx, h.opcode);
+        if (!hd)
+            MY_DEBUG("ignoring %s", my_op_name(h.opcode));
+        else if (hd->fn(r, &h, body) < 0)
+            break;
+    }
+    pthread_mutex_lock(&r->mu);
+    kick_locked(r);
+    pthread_mutex_unlock(&r->mu);
+    pthread_join(hb, NULL);
+out:
+    pthread_mutex_lock(&r->mu);
+    r->cur = NULL;
+    r->alive = 0;
+    pthread_mutex_unlock(&r->mu);
+}
+
+int agent_run_real(const struct agent_config *c)
+{
+    static struct real r;
+    r = (struct real){.cfg = c};
+    if (sysinfo_identity(r.hello.machine_id, r.hello.hostname, r.hello.os) < 0) {
+        MY_ERROR("cannot read host identity: %s", strerror(errno));
+        return 1;
+    }
+    if (c->machine_id[0])
+        memcpy(r.hello.machine_id, c->machine_id, sizeof r.hello.machine_id);
+    memcpy(r.hello.token, c->token, sizeof r.hello.token);
+    snprintf(r.hello.version, sizeof r.hello.version, "0.1");
+
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&r.cv, &ca);
+    pthread_condattr_destroy(&ca);
+    pthread_mutex_init(&r.mu, NULL);
+    sigemptyset(&r.sigs);
+    sigaddset(&r.sigs, SIGINT);
+    sigaddset(&r.sigs, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &r.sigs, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    pthread_t st;
+    if (pthread_create(&st, NULL, signal_thread, &r) != 0)
+        return 1;
+
+    unsigned seed = (unsigned)(my_now_us() ^ (uint64_t)getpid());
+    uint32_t delay = 0;
+    while (!r.stop) {
+        struct session s;
+        if (session_open(&s, c, &r.hello, AGENT_IO_TIMEOUT_MS) == 0) {
+            MY_INFO("connected to %s:%u as host %u (heartbeat %u ms)", c->host, c->port, s.host_id,
+                    s.hb_interval_ms);
+            delay = 0;
+            run_session(&r, &s);
+            session_close(&s);
+        } else {
+            MY_WARN("connect to %s:%u failed: %s", c->host, c->port, strerror(errno));
+        }
+        delay = backoff_next(delay, &seed);
+        if (r.stop)
+            break;
+        MY_INFO("reconnecting in %u ms", delay);
+        if (wait_or_stop(&r, delay))
+            break;
+    }
+    pthread_join(st, NULL);
+    pthread_cond_destroy(&r.cv);
+    pthread_mutex_destroy(&r.mu);
+    MY_INFO("agent stopped");
+    return 0;
+}

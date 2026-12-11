@@ -54,6 +54,16 @@ case_silent_peer_closed()
     stop_server
 }
 
+case_real_agent_registers()
+{
+    start_server -w 2 -i 500 || return
+    start_agent it-a
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "server never logged HELLO from it-a"
+    stop_agents
+    wait_log "$TMP/server.log" 'offline host_id=' 2 || fail "server never logged it-a offline"
+    stop_server
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do
@@ -65,17 +75,20 @@ done
 for c in $CASES; do
     before=$FAILS
     "case_$c"
+    stop_agents
     stop_server
     rm -f "/dev/shm$SHM" "$SOCK"
-    if grep -qE 'AddressSanitizer|LeakSanitizer|runtime error' "$TMP/server.log"; then
-        fail "sanitizer report in server log"
+    if cat "$TMP"/*.log 2>/dev/null | grep -qE 'AddressSanitizer|LeakSanitizer|runtime error'; then
+        fail "sanitizer report in a server or agent log"
     fi
     if [ "$FAILS" = "$before" ]; then
         printf '%-40s PASS\n' "$c"
     else
         printf '%-40s FAIL\n' "$c"
-        [ -s "$TMP/server.log" ] && tail -20 "$TMP/server.log" | sed 's/^/    | /' >&2
+        for l in "$TMP"/*.log; do
+            [ -s "$l" ] && tail -20 "$l" | sed "s|^|    $(basename "$l") | |" >&2
+        done
     fi
-    : >"$TMP/server.log"
+    rm -f "$TMP"/*.log
 done
 [ "$FAILS" = 0 ]
