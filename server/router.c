@@ -18,7 +18,7 @@ void router_dispatch(struct router *rt, uint32_t host_id)
     int16_t owner;
     uint32_t gen;
     if (reg_lookup(rt->reg, host_id, NULL, &owner, &gen) < 0 || owner < 0 ||
-        owner >= SRV_MAX_WORKERS || rt->ipc_fds[owner] < 0)
+        owner >= SRV_MAX_WORKERS || rt->out[owner].fd < 0)
         return; /* offline: stays queued until ROUTE_HOST_UP or it expires */
 
     struct my_exec ex = {.task_id = t->id, .timeout_ms = t->timeout_ms};
@@ -31,7 +31,7 @@ void router_dispatch(struct router *rt, uint32_t host_id)
     my_wr_u32(&w, gen);
     int rc = w.err ? -1 : my_enc_exec(&b, &ex);
     if (rc == 0)
-        rc = ipc_send(rt->ipc_fds[owner], MY_OP_ROUTE_EXEC, t->id, &b);
+        rc = ipc_queue(&rt->out[owner], MY_OP_ROUTE_EXEC, t->id, &b);
     my_buf_free(&b);
     if (rc < 0) {
         MY_WARN("task %u: cannot reach worker %d: %s", t->id, owner, strerror(errno));

@@ -36,6 +36,7 @@ struct wslot {
     int ipc_fd;
     uint64_t started_ms, respawn_at_ms; /* respawn_at_ms 0 = no respawn pending */
     uint32_t backoff_ms;
+    uint32_t events; /* epoll interest on ipc_fd; 0 once removed */
 };
 
 struct master {
@@ -89,7 +90,8 @@ static int spawn_worker(struct master *m, int idx)
     m->workers[idx].started_ms = my_now_ms();
     m->workers[idx].respawn_at_ms = 0;
     m->workers[idx].ipc_fd = sv[0];
-    m->rt.ipc_fds[idx] = sv[0];
+    ipc_out_init(&m->rt.out[idx], sv[0]);
+    m->workers[idx].events = EPOLLIN;
     struct epoll_event e = {.events = EPOLLIN, .data.ptr = &m->workers[idx]};
     epoll_ctl(m->epfd, EPOLL_CTL_ADD, sv[0], &e);
     MY_INFO("worker %d started (pid %d)", idx, (int)pid);
@@ -148,7 +150,8 @@ static int reap(struct master *m)
         close(s->ipc_fd);
         s->pid = 0;
         s->ipc_fd = -1;
-        m->rt.ipc_fds[idx] = -1;
+        s->events = 0;
+        ipc_out_reset(&m->rt.out[idx]);
         if (!m->stopping)
             worker_died(m, idx, st);
     }
@@ -167,6 +170,7 @@ static void on_worker_msg(struct master *m, struct wslot *s)
     if (rc <= 0) {
         /* the worker is exiting; SIGCHLD does the cleanup */
         epoll_ctl(m->epfd, EPOLL_CTL_DEL, s->ipc_fd, NULL);
+        s->events = 0;
     } else if (h.opcode == MY_OP_ROUTE_HOST_UP || h.opcode == MY_OP_ROUTE_HOST_DOWN) {
         struct my_rd r;
         my_rd_init(&r, body, h.body_len);
@@ -201,10 +205,31 @@ static void on_event(struct master *m, void *ptr, uint32_t events)
         }
     } else if (ptr == &tag_console) {
         console_accept(m->cs, m->console_fd);
-    } else if (is_worker(m, ptr))
-        on_worker_msg(m, ptr);
+    } else if (is_worker(m, ptr)) {
+        if (events & (EPOLLIN | EPOLLHUP | EPOLLERR))
+            on_worker_msg(m, ptr);
+    } /* EPOLLOUT alone: flush_workers() runs after every batch */
     else if (console_owns(m->cs, ptr))
         console_on_event(m->cs, ptr, events);
+}
+
+/* Sends queued frames to every worker and watches for EPOLLOUT while some remain. */
+static void flush_workers(struct master *m)
+{
+    for (int i = 0; i < m->cfg->workers; i++) {
+        struct wslot *s = &m->workers[i];
+        if (s->pid <= 0 || s->events == 0)
+            continue;
+        int rc = ipc_out_flush(&m->rt.out[i]);
+        if (rc < 0)
+            MY_WARN("worker %d: ipc send: %s", i, strerror(errno));
+        uint32_t want = EPOLLIN | (rc == 0 ? EPOLLOUT : 0);
+        if (want != s->events) {
+            struct epoll_event e = {.events = want, .data.ptr = s};
+            epoll_ctl(m->epfd, EPOLL_CTL_MOD, s->ipc_fd, &e);
+            s->events = want;
+        }
+    }
 }
 
 static void kill_all(struct master *m, int sig)
@@ -332,6 +357,8 @@ static void cleanup(struct master *m)
     console_free(m->cs);
     m->rt.cs = NULL;
     tt_free(m->tt);
+    for (int i = 0; i < SRV_MAX_WORKERS; i++)
+        ipc_out_reset(&m->rt.out[i]);
     if (m->rt.audit_fd >= 0)
         close(m->rt.audit_fd);
     if (m->timerfd >= 0)
@@ -361,7 +388,7 @@ int master_run(const struct srv_config *c)
                         .timerfd = -1,
                         .rt = {.audit_fd = -1}};
     for (int i = 0; i < SRV_MAX_WORKERS; i++)
-        m.rt.ipc_fds[i] = -1;
+        ipc_out_init(&m.rt.out[i], -1);
     if (setup(&m) < 0) {
         cleanup(&m);
         return 1;
@@ -399,6 +426,7 @@ int master_run(const struct srv_config *c)
                 on_event(&m, evs[i].data.ptr, evs[i].events);
             }
         }
+        flush_workers(&m);
     }
     shutdown_workers(&m);
     cleanup(&m);

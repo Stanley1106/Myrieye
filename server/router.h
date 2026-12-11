@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "config.h"
+#include "ipc.h"
 #include "registry.h"
 #include "tasks.h"
 
@@ -17,7 +18,7 @@ struct router {
     struct task_table *tt;
     struct console *cs;
     int audit_fd;
-    int ipc_fds[SRV_MAX_WORKERS]; /* -1 while a worker is not running */
+    struct ipc_out out[SRV_MAX_WORKERS]; /* per worker; the master flushes them */
 };
 
 /* task_event_fn for tt_new(): audit, notify waiters, dispatch the host's next task. */
