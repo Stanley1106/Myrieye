@@ -137,6 +137,22 @@ case_exec_timeout()
     stop_server
 }
 
+case_exec_batch_all_or_nothing()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    stop_agents
+    wait_log "$TMP/server.log" 'offline host_id=2' 3 || fail "agents did not go offline"
+    local i
+    for i in $(seq 64); do
+        ctl exec 2 --async true >/dev/null || fail "queue task $i for host 2"
+    done
+    ctl exec 1,2 --async echo both >/dev/null 2>&1
+    assert_eq "$?" 2 "exec to a full host fails"
+    assert_eq "$(ctl tasks 1 | tail -n +2 | wc -l)" 0 "tasks created for host 1"
+    stop_server
+}
+
 case_exec_offline_queued()
 {
     start_server -w 2 -i 500 || return
