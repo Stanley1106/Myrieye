@@ -46,7 +46,7 @@ endif
 
 RPATH := -Wl,-rpath,'$$ORIGIN/../lib'
 
-.PHONY: all test clean
+.PHONY: all test integration clean
 .SECONDARY:
 all: $(LIB_SO) $(BINS)
 
@@ -80,6 +80,9 @@ $(BUILD)/tests/%.o: tests/%.c
 
 test: $(RUN_BIN)
 	@set -e; for t in $(RUN_BIN); do echo "== $$t"; $$t || exit 1; done
+
+integration: all $(BUILD)/tests/mkframe
+	BUILD=$(BUILD) tests/integration.sh $(CASES)
 
 clean:
 	rm -rf build
