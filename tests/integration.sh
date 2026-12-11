@@ -165,6 +165,25 @@ case_ctl_disconnect_while_waiting()
     stop_server
 }
 
+case_sim_100_agents()
+{
+    start_server -w 4 -i 1000 || return
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 100 --duration 5 \
+        --hb-ms 500 >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
+    local sim=$! i online=0
+    for i in $(seq 30); do
+        online=$(ctl hosts | tail -n +2 | grep -c online)
+        [ "$online" = 100 ] && break
+        sleep 0.1
+    done
+    assert_eq "$online" 100 "hosts online"
+    assert_eq "$(ctl exec --all echo x | tail -n +2 | awk '$4 == "DONE"' | wc -l)" 100 "DONE rows"
+    wait "$sim"
+    assert_eq "$?" 0 "simulator exit code"
+    grep -q 'connections ok=100 failed=0' "$TMP/sim.out" || fail "summary: $(cat "$TMP/sim.out")"
+    stop_server
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do
