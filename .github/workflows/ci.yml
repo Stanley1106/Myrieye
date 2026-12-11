@@ -14,5 +14,9 @@ jobs:
         run: make -j
       - name: Unit tests
         run: make test
+      - name: Integration tests
+        run: make integration
       - name: Unit tests with sanitizers
         run: make clean && make SAN=1 -j test
+      - name: Integration tests with sanitizers
+        run: make SAN=1 integration
