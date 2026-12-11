@@ -107,6 +107,14 @@ static void kick_client(struct console *cs, struct cclient *cl)
     }
 }
 
+void console_close_fds(struct console *cs)
+{
+    if (!cs)
+        return;
+    for (struct cclient *cl = cs->clients; cl; cl = cl->next)
+        close(cl->c.fd);
+}
+
 int console_owns(const struct console *cs, const void *ptr)
 {
     for (const struct cclient *cl = cs->clients; cl; cl = cl->next)
