@@ -6,7 +6,11 @@
 #include "conn.h"
 #include "myrieye/dispatch.h"
 #include "registry.h"
+#include "router.h"
 #include "tasks.h"
+
+#define CONSOLE_CMD_LIST_MAX 80 /* CTL_TASKS shows at most this many command characters */
+#define CONSOLE_MAX_TIMEOUT_MS 86400000u
 
 struct console;
 
@@ -18,7 +22,7 @@ struct cclient {
     struct cclient *prev, *next;
 };
 
-struct console *console_new(struct registry *reg, struct task_table *tt, int epfd);
+struct console *console_new(struct router *rt, int epfd);
 void console_free(struct console *cs); /* closes every client */
 /* Accepts every pending client; their epoll data.ptr is their struct cclient. */
 int console_accept(struct console *cs, int listen_fd);
@@ -26,6 +30,9 @@ int console_accept(struct console *cs, int listen_fd);
 void console_on_event(struct console *cs, struct cclient *cl, uint32_t events);
 /* 1 if ptr is a client of this console (for epoll dispatch in the master). */
 int console_owns(const struct console *cs, const void *ptr);
+
+/* Called by the router when a task reaches a final state: completes waiting exec requests. */
+void console_task_final(struct console *cs, const struct task *t);
 
 /* Opcode → handler for frames from ctl clients. ctx is the struct cclient. */
 extern const struct my_handler console_handlers[];

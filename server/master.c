@@ -8,9 +8,11 @@
 #include <sys/epoll.h>
 #include <sys/resource.h>
 #include <sys/signalfd.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "audit.h"
 #include "console.h"
 #include "ipc.h"
 #include "myrieye/clock.h"
@@ -18,10 +20,12 @@
 #include "myrieye/net.h"
 #include "myrieye/proto.h"
 #include "registry.h"
+#include "router.h"
 #include "tasks.h"
 #include "worker.h"
 
 #define MAX_EVENTS 32
+#define TICK_MS 200
 
 struct wslot {
     pid_t pid; /* 0 when not running */
@@ -31,14 +35,15 @@ struct wslot {
 struct master {
     const struct srv_config *cfg;
     struct registry reg;
-    int listen_fd, console_fd, epfd, sigfd;
+    int listen_fd, console_fd, epfd, sigfd, timerfd;
     struct wslot workers[SRV_MAX_WORKERS];
     struct task_table *tt;
     struct console *cs;
+    struct router rt;
     int stopping;
 };
 
-static int tag_sig, tag_console;
+static int tag_sig, tag_console, tag_timer;
 
 static void raise_nofile(void)
 {
@@ -65,6 +70,8 @@ static int spawn_worker(struct master *m, int idx)
         close(m->console_fd);
         close(m->epfd);
         close(m->sigfd);
+        close(m->timerfd);
+        close(m->rt.audit_fd);
         for (int i = 0; i < m->cfg->workers; i++)
             if (m->workers[i].pid > 0)
                 close(m->workers[i].ipc_fd);
@@ -73,6 +80,7 @@ static int spawn_worker(struct master *m, int idx)
     close(sv[1]);
     m->workers[idx].pid = pid;
     m->workers[idx].ipc_fd = sv[0];
+    m->rt.ipc_fds[idx] = sv[0];
     struct epoll_event e = {.events = EPOLLIN, .data.ptr = &m->workers[idx]};
     epoll_ctl(m->epfd, EPOLL_CTL_ADD, sv[0], &e);
     MY_INFO("worker %d started (pid %d)", idx, (int)pid);
@@ -105,6 +113,7 @@ static int reap(struct master *m)
         close(s->ipc_fd);
         s->pid = 0;
         s->ipc_fd = -1;
+        m->rt.ipc_fds[idx] = -1;
     }
     for (int i = 0; i < m->cfg->workers; i++)
         running += m->workers[i].pid > 0;
@@ -125,8 +134,14 @@ static void on_worker_msg(struct master *m, struct wslot *s)
         struct my_rd r;
         my_rd_init(&r, body, h.body_len);
         uint32_t host_id = my_rd_u32(&r), gen = my_rd_u32(&r);
-        if (my_rd_ok(&r))
-            MY_DEBUG("%s host %u gen %u", my_op_name(h.opcode), host_id, gen);
+        if (!my_rd_ok(&r))
+            MY_WARN("malformed %s", my_op_name(h.opcode));
+        else if (h.opcode == MY_OP_ROUTE_HOST_UP)
+            router_host_up(&m->rt, host_id, gen);
+        else
+            router_host_down(&m->rt, host_id, gen);
+    } else if (h.opcode == MY_OP_ROUTE_EXEC_RESULT) {
+        router_exec_result(&m->rt, body, h.body_len);
     } else {
         MY_WARN("unexpected %s from worker %d", my_op_name(h.opcode), (int)(s - m->workers));
     }
@@ -141,9 +156,13 @@ static int is_worker(struct master *m, const void *ptr)
 /* Dispatches one epoll event that is not the signalfd. */
 static void on_event(struct master *m, void *ptr, uint32_t events)
 {
-    if (ptr == &tag_console)
+    if (ptr == &tag_timer) {
+        uint64_t ticks;
+        if (read(m->timerfd, &ticks, sizeof ticks) > 0)
+            tt_tick(m->tt, my_now_ms());
+    } else if (ptr == &tag_console) {
         console_accept(m->cs, m->console_fd);
-    else if (is_worker(m, ptr))
+    } else if (is_worker(m, ptr))
         on_worker_msg(m, ptr);
     else if (console_owns(m->cs, ptr))
         console_on_event(m->cs, ptr, events);
@@ -161,6 +180,14 @@ static void kill_all(struct master *m, int sig)
 static void shutdown_workers(struct master *m)
 {
     m->stopping = 1;
+    /* operators are disconnected first; only signals and workers matter from here on */
+    if (m->console_fd >= 0)
+        epoll_ctl(m->epfd, EPOLL_CTL_DEL, m->console_fd, NULL);
+    if (m->timerfd >= 0)
+        epoll_ctl(m->epfd, EPOLL_CTL_DEL, m->timerfd, NULL);
+    console_free(m->cs);
+    m->cs = NULL;
+    m->rt.cs = NULL;
     for (int i = 0; i < m->cfg->workers; i++)
         if (m->workers[i].pid > 0 && ipc_send(m->workers[i].ipc_fd, MY_OP_SHUTDOWN, 0, NULL) < 0)
             kill(m->workers[i].pid, SIGTERM);
@@ -221,14 +248,26 @@ static int setup(struct master *m)
         MY_ERROR("console socket %s: %s", m->cfg->sock_path, strerror(errno));
         return -1;
     }
-    m->tt = tt_new(NULL, NULL);
-    m->cs = m->tt ? console_new(&m->reg, m->tt, m->epfd) : NULL;
+    m->rt.audit_fd = audit_open(m->cfg->audit_path);
+    if (m->rt.audit_fd < 0) {
+        MY_ERROR("audit log %s: %s", m->cfg->audit_path, strerror(errno));
+        return -1;
+    }
+    m->rt.reg = &m->reg;
+    m->tt = m->rt.tt = tt_new(router_on_task_change, &m->rt);
+    m->cs = m->rt.cs = m->tt ? console_new(&m->rt, m->epfd) : NULL;
     if (!m->cs)
+        return -1;
+    m->timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    struct itimerspec its = {{0, TICK_MS * 1000000L}, {0, TICK_MS * 1000000L}};
+    if (m->timerfd < 0 || timerfd_settime(m->timerfd, 0, &its, NULL) < 0)
         return -1;
     struct epoll_event e = {.events = EPOLLIN, .data.ptr = &tag_sig};
     struct epoll_event ec = {.events = EPOLLIN, .data.ptr = &tag_console};
+    struct epoll_event et = {.events = EPOLLIN, .data.ptr = &tag_timer};
     if (epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->sigfd, &e) < 0 ||
-        epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->console_fd, &ec) < 0)
+        epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->console_fd, &ec) < 0 ||
+        epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->timerfd, &et) < 0)
         return -1;
     return 0;
 }
@@ -236,7 +275,12 @@ static int setup(struct master *m)
 static void cleanup(struct master *m)
 {
     console_free(m->cs);
+    m->rt.cs = NULL;
     tt_free(m->tt);
+    if (m->rt.audit_fd >= 0)
+        close(m->rt.audit_fd);
+    if (m->timerfd >= 0)
+        close(m->timerfd);
     if (m->console_fd >= 0) {
         close(m->console_fd);
         unlink(m->cfg->sock_path);
@@ -254,7 +298,15 @@ static void cleanup(struct master *m)
 int master_run(const struct srv_config *c)
 {
     static struct master m;
-    m = (struct master){.cfg = c, .listen_fd = -1, .console_fd = -1, .epfd = -1, .sigfd = -1};
+    m = (struct master){.cfg = c,
+                        .listen_fd = -1,
+                        .console_fd = -1,
+                        .epfd = -1,
+                        .sigfd = -1,
+                        .timerfd = -1,
+                        .rt = {.audit_fd = -1}};
+    for (int i = 0; i < SRV_MAX_WORKERS; i++)
+        m.rt.ipc_fds[i] = -1;
     if (setup(&m) < 0) {
         cleanup(&m);
         return 1;
