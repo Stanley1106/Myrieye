@@ -1,0 +1,18 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j
+      - name: Unit tests
+        run: make test
+      - name: Unit tests with sanitizers
+        run: make clean && make SAN=1 -j test
