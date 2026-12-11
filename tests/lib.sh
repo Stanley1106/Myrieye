@@ -76,6 +76,33 @@ ctl()
     "$BIN/myrieye-ctl" -s "$SOCK" "$@"
 }
 
+# two_agents: starts it-a then it-b so they get host ids 1 and 2.
+two_agents()
+{
+    start_agent it-a
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "it-a did not register"
+    start_agent it-b
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-b' 3 || fail "it-b did not register"
+    AGENT_B=$AGENT_PID
+}
+
+# task_state <id>: the state field of `ctl task <id>`.
+task_state()
+{
+    ctl task "$1" | sed -n 's/^state: *//p'
+}
+
+# wait_state <id> <regex> <seconds>
+wait_state()
+{
+    local i
+    for i in $(seq $(($3 * 10))); do
+        task_state "$1" | grep -qE "$2" && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 # wait_log <file> <regex> <seconds>: 0 once the file has a matching line.
 wait_log()
 {

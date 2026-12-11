@@ -83,6 +83,88 @@ case_ctl_hosts_and_stats()
     stop_server
 }
 
+case_exec_single()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    local out rc id
+    out=$(ctl exec 1 echo hello)
+    rc=$?
+    assert_eq "$rc" 0 "exec exit code"
+    echo "$out" | grep -qx hello || fail "output: $out"
+    echo "$out" | grep -q 'exit=0' || fail "summary: $out"
+    id=$(echo "$out" | sed -n 's/.*task=\([0-9]*\).*/\1/p')
+    for st in QUEUED SENT DONE; do
+        grep -qP "^\S+\t$id\t.*\t$st\t" "$AUDIT" || fail "audit has no $st line for task $id"
+    done
+    stop_server
+}
+
+case_exec_timeout()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    local out rc id
+    out=$(ctl exec 1 --timeout 300 sleep 5)
+    rc=$?
+    assert_eq "$rc" 4 "exec exit code"
+    id=$(echo "$out" | sed -n 's/.*task=\([0-9]*\).*/\1/p')
+    ctl task "$id" | grep -qE 'TIMEOUT|timed_out' || fail "task $id: $(ctl task "$id")"
+    stop_server
+}
+
+case_exec_offline_queued()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    kill -TERM "$AGENT_B"
+    wait "$AGENT_B" 2>/dev/null
+    wait_log "$TMP/server.log" 'offline host_id=2' 3 || fail "it-b did not go offline"
+    local out id
+    out=$(ctl exec 2 --async echo later)
+    id=$(echo "$out" | awk 'NR == 2 {print $1}')
+    assert_eq "$(task_state "$id")" QUEUED "state while offline"
+    start_agent it-b
+    wait_state "$id" '^DONE$' 3 || fail "task $id: $(ctl task "$id")"
+    ctl task "$id" | grep -qx later || fail "output of task $id"
+    stop_server
+}
+
+case_exec_batch()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    local out
+    out=$(ctl exec --all uname)
+    assert_eq "$?" 0 "batch exit code"
+    assert_eq "$(echo "$out" | tail -n +2 | wc -l)" 2 "batch rows"
+    assert_eq "$(echo "$out" | tail -n +2 | awk '$4 == "DONE"' | wc -l)" 2 "rows DONE"
+    stop_server
+}
+
+case_exec_unknown_host()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    local err
+    err=$(ctl exec 99 true 2>&1)
+    assert_eq "$?" 2 "exit code"
+    echo "$err" | grep -q NO_HOST || fail "stderr: $err"
+    stop_server
+}
+
+case_ctl_disconnect_while_waiting()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    timeout 0.5 "$BIN/myrieye-ctl" -s "$SOCK" exec 1 sleep 2
+    ctl hosts >/dev/null || fail "hosts after a disconnected waiter"
+    sleep 3
+    ctl tasks | awk 'NR > 1 && $4 == "DONE" && /sleep 2/' | grep -q . ||
+        fail "tasks: $(ctl tasks)"
+    stop_server
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do
