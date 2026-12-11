@@ -135,6 +135,97 @@ static void test_parse_strerror(void)
     T_EQ_STR(my_parse_strerror(99), "unknown");
 }
 
+static void test_wr_rd_roundtrip(void)
+{
+    struct my_buf b;
+    struct my_wr w;
+    struct my_rd r;
+    char str[16];
+    uint32_t n = 0;
+    my_buf_init(&b, 4096);
+    w.b = &b;
+    w.err = 0;
+    my_wr_u8(&w, 0xAB);
+    my_wr_u16(&w, 0xBEEF);
+    my_wr_u32(&w, 0xDEADBEEFu);
+    my_wr_u64(&w, 0x0123456789ABCDEFull);
+    my_wr_str(&w, "hello");
+    my_wr_bytes(&w, "\x00\x01\x02", 3);
+    T_EQ_I(w.err, 0);
+    T_EQ_U(b.len, 1u + 2 + 4 + 8 + 2 + 5 + 4 + 3);
+    T_EQ_MEM(my_buf_ptr(&b) + 1, "\xBE\xEF", 2);
+    my_rd_init(&r, my_buf_ptr(&b), b.len);
+    T_EQ_U(my_rd_u8(&r), 0xABu);
+    T_EQ_U(my_rd_u16(&r), 0xBEEFu);
+    T_EQ_U(my_rd_u32(&r), 0xDEADBEEFu);
+    T_EQ_U(my_rd_u64(&r), 0x0123456789ABCDEFull);
+    my_rd_str(&r, str, sizeof str);
+    T_EQ_STR(str, "hello");
+    const uint8_t *p = my_rd_bytes(&r, &n, 16);
+    T_ASSERT(p != NULL);
+    T_EQ_U(n, 3u);
+    T_EQ_MEM(p, "\x00\x01\x02", 3);
+    T_ASSERT(my_rd_ok(&r));
+    my_buf_free(&b);
+}
+
+static void test_rd_underrun(void)
+{
+    struct my_rd r;
+    const uint8_t two[2] = {1, 2};
+    my_rd_init(&r, two, sizeof two);
+    T_EQ_U(my_rd_u32(&r), 0u);
+    T_ASSERT(!my_rd_ok(&r));
+    T_EQ_U(my_rd_u8(&r), 0u); /* sticky */
+}
+
+static void test_rd_str_too_long(void)
+{
+    struct my_buf b;
+    struct my_wr w = {&b, 0};
+    struct my_rd r;
+    char dst[8];
+    my_buf_init(&b, 64);
+    my_wr_str(&w, "0123456789");
+    my_rd_init(&r, my_buf_ptr(&b), b.len);
+    my_rd_str(&r, dst, sizeof dst);
+    T_ASSERT(!my_rd_ok(&r));
+    T_EQ_STR(dst, "");
+    my_buf_free(&b);
+}
+
+static void test_rd_str_embedded_nul(void)
+{
+    const uint8_t wire[] = {0x00, 0x03, 'a', 0x00, 'b'};
+    struct my_rd r;
+    char dst[8];
+    my_rd_init(&r, wire, sizeof wire);
+    my_rd_str(&r, dst, sizeof dst);
+    T_ASSERT(!my_rd_ok(&r));
+}
+
+static void test_rd_bytes_over_max(void)
+{
+    const uint8_t wire[] = {0x00, 0x00, 0x00, 0x05, 1, 2, 3, 4, 5};
+    struct my_rd r;
+    uint32_t n;
+    my_rd_init(&r, wire, sizeof wire);
+    T_ASSERT(my_rd_bytes(&r, &n, 4) == NULL);
+    T_ASSERT(!my_rd_ok(&r));
+}
+
+static void test_wr_str_too_long(void)
+{
+    static char big[70000];
+    struct my_buf b;
+    struct my_wr w = {&b, 0};
+    memset(big, 'a', sizeof big - 1);
+    my_buf_init(&b, 1u << 20);
+    my_wr_str(&w, big);
+    T_ASSERT(w.err != 0);
+    my_buf_free(&b);
+}
+
 int main(void)
 {
     T_RUN(test_op_names);
@@ -148,5 +239,11 @@ int main(void)
     T_RUN(test_frame_bad_crc);
     T_RUN(test_frame_wire_bytes);
     T_RUN(test_parse_strerror);
+    T_RUN(test_wr_rd_roundtrip);
+    T_RUN(test_rd_underrun);
+    T_RUN(test_rd_str_too_long);
+    T_RUN(test_rd_str_embedded_nul);
+    T_RUN(test_rd_bytes_over_max);
+    T_RUN(test_wr_str_too_long);
     T_DONE();
 }
