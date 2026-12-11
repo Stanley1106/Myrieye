@@ -147,3 +147,126 @@ const char *my_parse_strerror(int rc)
         return "unknown";
     }
 }
+
+static void wr_raw(struct my_wr *w, const void *p, size_t n)
+{
+    if (w->err)
+        return;
+    if (my_buf_append(w->b, p, n) != 0)
+        w->err = errno ? errno : ENOBUFS;
+}
+
+void my_wr_u8(struct my_wr *w, uint8_t v)
+{
+    wr_raw(w, &v, 1);
+}
+
+void my_wr_u16(struct my_wr *w, uint16_t v)
+{
+    uint8_t b[2];
+    put16(b, v);
+    wr_raw(w, b, 2);
+}
+
+void my_wr_u32(struct my_wr *w, uint32_t v)
+{
+    uint8_t b[4];
+    put32(b, v);
+    wr_raw(w, b, 4);
+}
+
+void my_wr_u64(struct my_wr *w, uint64_t v)
+{
+    my_wr_u32(w, (uint32_t)(v >> 32));
+    my_wr_u32(w, (uint32_t)v);
+}
+
+void my_wr_str(struct my_wr *w, const char *s)
+{
+    size_t n = strlen(s);
+    if (n > UINT16_MAX) {
+        if (!w->err)
+            w->err = EMSGSIZE;
+        return;
+    }
+    my_wr_u16(w, (uint16_t)n);
+    wr_raw(w, s, n);
+}
+
+void my_wr_bytes(struct my_wr *w, const void *p, uint32_t n)
+{
+    my_wr_u32(w, n);
+    wr_raw(w, p, n);
+}
+
+void my_rd_init(struct my_rd *r, const uint8_t *p, size_t len)
+{
+    r->p = p;
+    r->len = len;
+    r->off = 0;
+    r->err = 0;
+}
+
+static const uint8_t *rd_take(struct my_rd *r, size_t n)
+{
+    if (r->err || n > r->len - r->off) {
+        r->err = EPROTO;
+        return NULL;
+    }
+    const uint8_t *p = r->p + r->off;
+    r->off += n;
+    return p;
+}
+
+uint8_t my_rd_u8(struct my_rd *r)
+{
+    const uint8_t *p = rd_take(r, 1);
+    return p ? p[0] : 0;
+}
+
+uint16_t my_rd_u16(struct my_rd *r)
+{
+    const uint8_t *p = rd_take(r, 2);
+    return p ? get16(p) : 0;
+}
+
+uint32_t my_rd_u32(struct my_rd *r)
+{
+    const uint8_t *p = rd_take(r, 4);
+    return p ? get32(p) : 0;
+}
+
+uint64_t my_rd_u64(struct my_rd *r)
+{
+    uint64_t hi = my_rd_u32(r);
+    uint64_t lo = my_rd_u32(r);
+    return r->err ? 0 : (hi << 32) | lo;
+}
+
+void my_rd_str(struct my_rd *r, char *dst, size_t dstsz)
+{
+    if (dstsz)
+        dst[0] = '\0';
+    uint16_t n = my_rd_u16(r);
+    const uint8_t *p = rd_take(r, n);
+    if (!p)
+        return;
+    if ((size_t)n >= dstsz || memchr(p, '\0', n)) {
+        r->err = EPROTO;
+        return;
+    }
+    memcpy(dst, p, n);
+    dst[n] = '\0';
+}
+
+const uint8_t *my_rd_bytes(struct my_rd *r, uint32_t *n, uint32_t max)
+{
+    *n = my_rd_u32(r);
+    if (r->err)
+        return NULL;
+    if (*n > max) {
+        r->err = EPROTO;
+        return NULL;
+    }
+    return rd_take(r, *n);
+}

@@ -35,8 +35,8 @@ enum my_opcode {
 #undef MY_X_ENUM
 };
 
-const char *my_op_name(uint16_t op);     /* "HELLO"; "UNKNOWN" otherwise */
-uint32_t my_op_max_body(uint16_t op);    /* table value; MY_MAX_BODY for unknown */
+const char *my_op_name(uint16_t op);  /* "HELLO"; "UNKNOWN" otherwise */
+uint32_t my_op_max_body(uint16_t op); /* table value; MY_MAX_BODY for unknown */
 
 struct my_hdr {
     uint16_t opcode;
@@ -66,5 +66,38 @@ enum my_parse_rc {
 int my_frame_parse(const uint8_t *data, size_t len, struct my_hdr *hdr, const uint8_t **body,
                    size_t *frame_len);
 const char *my_parse_strerror(int rc);
+
+/* Body writer. Errors are sticky: after the first failure every call is a no-op. */
+struct my_wr {
+    struct my_buf *b;
+    int err;
+};
+void my_wr_u8(struct my_wr *w, uint8_t v);
+void my_wr_u16(struct my_wr *w, uint16_t v);
+void my_wr_u32(struct my_wr *w, uint32_t v);
+void my_wr_u64(struct my_wr *w, uint64_t v);
+void my_wr_str(struct my_wr *w, const char *s);               /* u16 len + bytes, no NUL */
+void my_wr_bytes(struct my_wr *w, const void *p, uint32_t n); /* u32 len + bytes */
+
+/* Body reader. Errors are sticky; reads after an error return 0 / empty. */
+struct my_rd {
+    const uint8_t *p;
+    size_t len, off;
+    int err;
+};
+void my_rd_init(struct my_rd *r, const uint8_t *p, size_t len);
+uint8_t my_rd_u8(struct my_rd *r);
+uint16_t my_rd_u16(struct my_rd *r);
+uint32_t my_rd_u32(struct my_rd *r);
+uint64_t my_rd_u64(struct my_rd *r);
+/* NUL-terminates dst; error (dst = "") if len >= dstsz or the string has an embedded NUL. */
+void my_rd_str(struct my_rd *r, char *dst, size_t dstsz);
+/* Borrowed pointer into the body; error (NULL) if *n > max. */
+const uint8_t *my_rd_bytes(struct my_rd *r, uint32_t *n, uint32_t max);
+/* Trailing bytes are ignored for forward compatibility. */
+static inline int my_rd_ok(const struct my_rd *r)
+{
+    return !r->err;
+}
 
 #endif
