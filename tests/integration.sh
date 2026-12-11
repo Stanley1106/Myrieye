@@ -54,6 +54,30 @@ case_silent_peer_closed()
     stop_server
 }
 
+# Peers that drip a HELLO body one byte at a time are still readable when the HELLO timeout
+# sweep closes them, so close and read events for one connection land in the same batch.
+case_close_during_event_batch()
+{
+    start_server -w 1 || return
+    local i pids=()
+    for i in $(seq 50); do
+        (
+            exec 3<>"/dev/tcp/127.0.0.1/$PORT" || exit 0
+            # HELLO header announcing a 512-byte body; the body never completes in time
+            printf '\x4d\x59\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x02\x00\x00\x00\x00\x00' >&3
+            for _ in $(seq 700); do
+                printf x >&3 2>/dev/null || exit 0
+                sleep 0.01
+            done
+        ) &
+        pids+=($!)
+    done
+    wait "${pids[@]}"
+    kill -0 "$SRV_PID" 2>/dev/null || fail "server died"
+    grep -q "worker .* died" "$TMP/server.log" && fail "worker died: $(grep died "$TMP/server.log")"
+    stop_server
+}
+
 case_real_agent_registers()
 {
     start_server -w 2 -i 500 || return
@@ -361,6 +385,7 @@ for c in $CASES; do
     rm -f "/dev/shm$SHM" "$SOCK"
     if cat "$TMP"/*.log 2>/dev/null | grep -qE 'AddressSanitizer|LeakSanitizer|runtime error'; then
         fail "sanitizer report in a server or agent log"
+        grep -hE "ERROR: AddressSanitizer|^    #[0-3] " "$TMP"/*.log | head -6 >&2
     fi
     if [ "$FAILS" = "$before" ]; then
         printf '%-40s PASS\n' "$c"

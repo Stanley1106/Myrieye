@@ -20,6 +20,7 @@ struct wconn {
     uint32_t host_id, gen;
     uint64_t accepted_ms, last_rx_ms;
     uint32_t events; /* currently registered epoll events */
+    int dead;        /* closed; freed after the current epoll batch */
     struct wconn *prev, *next;
 };
 
@@ -28,6 +29,7 @@ struct worker {
     struct registry *reg;
     const struct srv_config *cfg;
     struct wconn *conns;
+    struct wconn *graveyard; /* closed this batch; later events in it may still name them */
     uint32_t next_conn_id;
     int stopping;
 };
