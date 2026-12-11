@@ -1,0 +1,382 @@
+#include "myrieye/msg.h"
+
+#include <errno.h>
+
+const char *my_err_name(uint16_t code)
+{
+    static const char *const names[] = {
+        [MY_ERR_PROTOCOL] = "PROTOCOL",
+        [MY_ERR_UNSUPPORTED] = "UNSUPPORTED",
+        [MY_ERR_AUTH] = "AUTH",
+        [MY_ERR_FULL] = "FULL",
+        [MY_ERR_NO_HOST] = "NO_HOST",
+        [MY_ERR_TIMEOUT] = "TIMEOUT",
+        [MY_ERR_WORKER_DIED] = "WORKER_DIED",
+        [MY_ERR_DISCONNECTED] = "DISCONNECTED",
+        [MY_ERR_EXPIRED] = "EXPIRED",
+        [MY_ERR_BAD_REQUEST] = "BAD_REQUEST",
+        [MY_ERR_INTERNAL] = "INTERNAL",
+    };
+    if (code < sizeof names / sizeof names[0] && names[code])
+        return names[code];
+    return "UNKNOWN";
+}
+
+const char *my_task_state_name(uint8_t s)
+{
+    static const char *const names[] = {"QUEUED", "SENT", "DONE", "FAILED", "TIMEOUT", "EXPIRED"};
+    return s < sizeof names / sizeof names[0] ? names[s] : "UNKNOWN";
+}
+
+static int wr_done(const struct my_wr *w)
+{
+    if (w->err) {
+        errno = w->err;
+        return -1;
+    }
+    return 0;
+}
+
+static int rd_done(const struct my_rd *r)
+{
+    if (r->err) {
+        errno = EPROTO;
+        return -1;
+    }
+    return 0;
+}
+
+#define WR(body) struct my_wr w = {(body), 0}
+#define RD(p, n)                                                                                   \
+    struct my_rd r;                                                                                \
+    my_rd_init(&r, (p), (n))
+
+/* ---- agent messages ---- */
+
+int my_enc_hello(struct my_buf *body, const struct my_hello *v)
+{
+    WR(body);
+    my_wr_str(&w, v->token);
+    my_wr_str(&w, v->machine_id);
+    my_wr_str(&w, v->hostname);
+    my_wr_str(&w, v->os);
+    my_wr_str(&w, v->version);
+    return wr_done(&w);
+}
+
+int my_dec_hello(const uint8_t *p, size_t n, struct my_hello *v)
+{
+    RD(p, n);
+    my_rd_str(&r, v->token, sizeof v->token);
+    my_rd_str(&r, v->machine_id, sizeof v->machine_id);
+    my_rd_str(&r, v->hostname, sizeof v->hostname);
+    my_rd_str(&r, v->os, sizeof v->os);
+    my_rd_str(&r, v->version, sizeof v->version);
+    return rd_done(&r);
+}
+
+int my_enc_hello_ack(struct my_buf *body, const struct my_hello_ack *v)
+{
+    WR(body);
+    my_wr_u32(&w, v->host_id);
+    my_wr_u32(&w, v->hb_interval_ms);
+    return wr_done(&w);
+}
+
+int my_dec_hello_ack(const uint8_t *p, size_t n, struct my_hello_ack *v)
+{
+    RD(p, n);
+    v->host_id = my_rd_u32(&r);
+    v->hb_interval_ms = my_rd_u32(&r);
+    return rd_done(&r);
+}
+
+static void wr_metrics(struct my_wr *w, const struct my_metrics *v)
+{
+    my_wr_u16(w, v->cpu_pm);
+    my_wr_u16(w, v->mem_pm);
+    my_wr_u16(w, v->disk_pm);
+    my_wr_u64(w, v->uptime_s);
+}
+
+static void rd_metrics(struct my_rd *r, struct my_metrics *v)
+{
+    v->cpu_pm = my_rd_u16(r);
+    v->mem_pm = my_rd_u16(r);
+    v->disk_pm = my_rd_u16(r);
+    v->uptime_s = my_rd_u64(r);
+}
+
+int my_enc_metrics(struct my_buf *body, const struct my_metrics *v)
+{
+    WR(body);
+    wr_metrics(&w, v);
+    return wr_done(&w);
+}
+
+int my_dec_metrics(const uint8_t *p, size_t n, struct my_metrics *v)
+{
+    RD(p, n);
+    rd_metrics(&r, v);
+    return rd_done(&r);
+}
+
+int my_enc_exec(struct my_buf *body, const struct my_exec *v)
+{
+    WR(body);
+    my_wr_u32(&w, v->task_id);
+    my_wr_u32(&w, v->timeout_ms);
+    my_wr_str(&w, v->command);
+    return wr_done(&w);
+}
+
+int my_dec_exec(const uint8_t *p, size_t n, struct my_exec *v)
+{
+    RD(p, n);
+    v->task_id = my_rd_u32(&r);
+    v->timeout_ms = my_rd_u32(&r);
+    my_rd_str(&r, v->command, sizeof v->command);
+    return rd_done(&r);
+}
+
+int my_enc_exec_result(struct my_buf *body, const struct my_exec_result *v)
+{
+    if (v->out_len > MY_MAX_OUTPUT) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    WR(body);
+    my_wr_u32(&w, v->task_id);
+    my_wr_u32(&w, (uint32_t)v->exit_code);
+    my_wr_u8(&w, v->flags);
+    my_wr_u32(&w, v->duration_ms);
+    my_wr_bytes(&w, v->out, v->out_len);
+    return wr_done(&w);
+}
+
+int my_dec_exec_result(const uint8_t *p, size_t n, struct my_exec_result *v)
+{
+    RD(p, n);
+    v->task_id = my_rd_u32(&r);
+    v->exit_code = (int32_t)my_rd_u32(&r);
+    v->flags = my_rd_u8(&r);
+    v->duration_ms = my_rd_u32(&r);
+    v->out = my_rd_bytes(&r, &v->out_len, MY_MAX_OUTPUT);
+    return rd_done(&r);
+}
+
+int my_enc_error(struct my_buf *body, const struct my_error *v)
+{
+    WR(body);
+    my_wr_u16(&w, v->code);
+    my_wr_str(&w, v->msg);
+    return wr_done(&w);
+}
+
+int my_dec_error(const uint8_t *p, size_t n, struct my_error *v)
+{
+    RD(p, n);
+    v->code = my_rd_u16(&r);
+    my_rd_str(&r, v->msg, sizeof v->msg);
+    return rd_done(&r);
+}
+
+/* ---- operator messages ---- */
+
+int my_enc_stats(struct my_buf *body, const struct my_stats *v)
+{
+    WR(body);
+    my_wr_u64(&w, v->total_frames);
+    my_wr_u64(&w, v->hellos);
+    my_wr_u64(&w, v->heartbeats);
+    my_wr_u64(&w, v->execs);
+    my_wr_u64(&w, v->active_conns);
+    my_wr_u64(&w, v->hosts_known);
+    my_wr_u64(&w, v->hosts_online);
+    my_wr_u64(&w, v->tasks_queued);
+    my_wr_u64(&w, v->tasks_running);
+    return wr_done(&w);
+}
+
+int my_dec_stats(const uint8_t *p, size_t n, struct my_stats *v)
+{
+    RD(p, n);
+    v->total_frames = my_rd_u64(&r);
+    v->hellos = my_rd_u64(&r);
+    v->heartbeats = my_rd_u64(&r);
+    v->execs = my_rd_u64(&r);
+    v->active_conns = my_rd_u64(&r);
+    v->hosts_known = my_rd_u64(&r);
+    v->hosts_online = my_rd_u64(&r);
+    v->tasks_queued = my_rd_u64(&r);
+    v->tasks_running = my_rd_u64(&r);
+    return rd_done(&r);
+}
+
+int my_enc_ctl_exec(struct my_buf *body, const struct my_ctl_exec *v)
+{
+    if (v->n_hosts > MY_MAX_HOSTS) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    WR(body);
+    my_wr_u32(&w, v->timeout_ms);
+    my_wr_u8(&w, v->wait);
+    my_wr_u8(&w, v->all);
+    my_wr_u32(&w, v->n_hosts);
+    for (uint32_t i = 0; i < v->n_hosts; i++)
+        my_wr_u32(&w, v->host_ids[i]);
+    my_wr_str(&w, v->command);
+    return wr_done(&w);
+}
+
+int my_dec_ctl_exec(const uint8_t *p, size_t n, struct my_ctl_exec *v)
+{
+    RD(p, n);
+    v->timeout_ms = my_rd_u32(&r);
+    v->wait = my_rd_u8(&r);
+    v->all = my_rd_u8(&r);
+    v->n_hosts = my_rd_u32(&r);
+    if (v->n_hosts > MY_MAX_HOSTS) {
+        errno = EPROTO;
+        return -1;
+    }
+    for (uint32_t i = 0; i < v->n_hosts; i++)
+        v->host_ids[i] = my_rd_u32(&r);
+    my_rd_str(&r, v->command, sizeof v->command);
+    return rd_done(&r);
+}
+
+int my_enc_page_req(struct my_buf *body, const struct my_page_req *v)
+{
+    WR(body);
+    my_wr_u32(&w, v->offset);
+    my_wr_u32(&w, v->filter_host_id);
+    return wr_done(&w);
+}
+
+int my_dec_page_req(const uint8_t *p, size_t n, struct my_page_req *v)
+{
+    RD(p, n);
+    v->offset = my_rd_u32(&r);
+    v->filter_host_id = my_rd_u32(&r);
+    return rd_done(&r);
+}
+
+static void wr_host_info(struct my_wr *w, const struct my_host_info *v)
+{
+    my_wr_u32(w, v->host_id);
+    my_wr_u8(w, v->online);
+    my_wr_str(w, v->machine_id);
+    my_wr_str(w, v->hostname);
+    my_wr_str(w, v->os);
+    my_wr_str(w, v->ip);
+    wr_metrics(w, &v->m);
+    my_wr_u64(w, v->connected_wall_ms);
+    my_wr_u64(w, v->last_seen_wall_ms);
+    my_wr_u16(w, v->queued);
+}
+
+int my_dec_host_info_rd(struct my_rd *r, struct my_host_info *v)
+{
+    v->host_id = my_rd_u32(r);
+    v->online = my_rd_u8(r);
+    my_rd_str(r, v->machine_id, sizeof v->machine_id);
+    my_rd_str(r, v->hostname, sizeof v->hostname);
+    my_rd_str(r, v->os, sizeof v->os);
+    my_rd_str(r, v->ip, sizeof v->ip);
+    rd_metrics(r, &v->m);
+    v->connected_wall_ms = my_rd_u64(r);
+    v->last_seen_wall_ms = my_rd_u64(r);
+    v->queued = my_rd_u16(r);
+    return rd_done(r);
+}
+
+int my_enc_host_page(struct my_buf *body, uint32_t total, const struct my_host_info *v, uint32_t n)
+{
+    WR(body);
+    my_wr_u32(&w, total);
+    my_wr_u32(&w, n);
+    for (uint32_t i = 0; i < n; i++)
+        wr_host_info(&w, &v[i]);
+    return wr_done(&w);
+}
+
+static int dec_list_hdr(struct my_rd *r, uint32_t *total, uint32_t *n, uint32_t max)
+{
+    *total = my_rd_u32(r);
+    *n = my_rd_u32(r);
+    if (!r->err && *n > max)
+        r->err = EPROTO;
+    return rd_done(r);
+}
+
+int my_dec_host_page_hdr(struct my_rd *r, uint32_t *total, uint32_t *n)
+{
+    return dec_list_hdr(r, total, n, MY_HOST_PAGE);
+}
+
+static void wr_task_info(struct my_wr *w, const struct my_task_info *v)
+{
+    my_wr_u32(w, v->task_id);
+    my_wr_u32(w, v->host_id);
+    my_wr_str(w, v->hostname);
+    my_wr_u8(w, v->state);
+    my_wr_u16(w, v->fail_code);
+    my_wr_u32(w, (uint32_t)v->exit_code);
+    my_wr_u8(w, v->flags);
+    my_wr_u64(w, v->created_wall_ms);
+    my_wr_u64(w, v->finished_wall_ms);
+    my_wr_u32(w, v->duration_ms);
+    my_wr_str(w, v->command);
+    my_wr_bytes(w, v->out, v->out_len);
+}
+
+int my_dec_task_info_rd(struct my_rd *r, struct my_task_info *v)
+{
+    v->task_id = my_rd_u32(r);
+    v->host_id = my_rd_u32(r);
+    my_rd_str(r, v->hostname, sizeof v->hostname);
+    v->state = my_rd_u8(r);
+    v->fail_code = my_rd_u16(r);
+    v->exit_code = (int32_t)my_rd_u32(r);
+    v->flags = my_rd_u8(r);
+    v->created_wall_ms = my_rd_u64(r);
+    v->finished_wall_ms = my_rd_u64(r);
+    v->duration_ms = my_rd_u32(r);
+    my_rd_str(r, v->command, sizeof v->command);
+    v->out = my_rd_bytes(r, &v->out_len, MY_MAX_OUTPUT);
+    return rd_done(r);
+}
+
+int my_enc_task_info(struct my_buf *body, const struct my_task_info *v)
+{
+    if (v->out_len > MY_MAX_OUTPUT) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    WR(body);
+    wr_task_info(&w, v);
+    return wr_done(&w);
+}
+
+int my_dec_task_info(const uint8_t *p, size_t n, struct my_task_info *v)
+{
+    RD(p, n);
+    return my_dec_task_info_rd(&r, v);
+}
+
+int my_enc_task_list(struct my_buf *body, uint32_t total, const struct my_task_info *v, uint32_t n)
+{
+    WR(body);
+    my_wr_u32(&w, total);
+    my_wr_u32(&w, n);
+    for (uint32_t i = 0; i < n; i++)
+        wr_task_info(&w, &v[i]);
+    return wr_done(&w);
+}
+
+int my_dec_task_list_hdr(struct my_rd *r, uint32_t *total, uint32_t *n)
+{
+    return dec_list_hdr(r, total, n, MY_MAX_HOSTS);
+}
