@@ -24,6 +24,8 @@ struct cclient {
 
 struct console *console_new(struct router *rt, int epfd);
 void console_free(struct console *cs); /* closes every client */
+/* In a freshly forked worker: closes the inherited client sockets without touching state. */
+void console_close_fds(struct console *cs);
 /* Accepts every pending client; their epoll data.ptr is their struct cclient. */
 int console_accept(struct console *cs, int listen_fd);
 /* Handles readiness for a client returned in epoll data.ptr. */

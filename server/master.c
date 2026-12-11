@@ -27,9 +27,15 @@
 #define MAX_EVENTS 32
 #define TICK_MS 200
 
+#define RESPAWN_FIRST_MS 1000
+#define RESPAWN_MAX_MS 30000
+#define RESPAWN_RESET_AFTER_MS 60000
+
 struct wslot {
     pid_t pid; /* 0 when not running */
     int ipc_fd;
+    uint64_t started_ms, respawn_at_ms; /* respawn_at_ms 0 = no respawn pending */
+    uint32_t backoff_ms;
 };
 
 struct master {
@@ -72,6 +78,7 @@ static int spawn_worker(struct master *m, int idx)
         close(m->sigfd);
         close(m->timerfd);
         close(m->rt.audit_fd);
+        console_close_fds(m->cs);
         for (int i = 0; i < m->cfg->workers; i++)
             if (m->workers[i].pid > 0)
                 close(m->workers[i].ipc_fd);
@@ -79,6 +86,8 @@ static int spawn_worker(struct master *m, int idx)
     }
     close(sv[1]);
     m->workers[idx].pid = pid;
+    m->workers[idx].started_ms = my_now_ms();
+    m->workers[idx].respawn_at_ms = 0;
     m->workers[idx].ipc_fd = sv[0];
     m->rt.ipc_fds[idx] = sv[0];
     struct epoll_event e = {.events = EPOLLIN, .data.ptr = &m->workers[idx]};
@@ -95,6 +104,36 @@ static struct wslot *slot_by_pid(struct master *m, pid_t pid)
     return NULL;
 }
 
+/* Takes a dead worker's hosts offline, fails their running tasks and schedules a respawn. */
+static void worker_died(struct master *m, int idx, int st)
+{
+    static uint32_t ids[MY_MAX_HOSTS];
+    struct wslot *s = &m->workers[idx];
+    uint64_t now = my_now_ms();
+    MY_WARN("worker %d died (%s %d)", idx, WIFSIGNALED(st) ? "signal" : "status",
+            WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
+    size_t n = reg_worker_died(&m->reg, (int16_t)idx, ids, MY_MAX_HOSTS);
+    for (size_t i = 0; i < n; i++)
+        tt_fail_running(m->tt, ids[i], MY_ERR_WORKER_DIED);
+    if (s->backoff_ms == 0 || now - s->started_ms >= RESPAWN_RESET_AFTER_MS)
+        s->backoff_ms = RESPAWN_FIRST_MS;
+    s->respawn_at_ms = now + s->backoff_ms;
+    MY_INFO("worker %d: %zu hosts offline, respawn in %u ms", idx, n, s->backoff_ms);
+    s->backoff_ms = s->backoff_ms * 2 > RESPAWN_MAX_MS ? RESPAWN_MAX_MS : s->backoff_ms * 2;
+}
+
+static void respawn_due(struct master *m)
+{
+    uint64_t now = my_now_ms();
+    for (int i = 0; i < m->cfg->workers; i++) {
+        struct wslot *s = &m->workers[i];
+        if (s->pid == 0 && s->respawn_at_ms && now >= s->respawn_at_ms && spawn_worker(m, i) < 0) {
+            MY_ERROR("respawn worker %d: %s", i, strerror(errno));
+            s->respawn_at_ms = now + s->backoff_ms;
+        }
+    }
+}
+
 /* Reaps every exited child; returns how many workers are still running. */
 static int reap(struct master *m)
 {
@@ -105,15 +144,13 @@ static int reap(struct master *m)
         if (!s)
             continue;
         int idx = (int)(s - m->workers);
-        if (!m->stopping)
-            MY_WARN("worker %d (pid %d) died: %s %d", idx, (int)pid,
-                    WIFSIGNALED(st) ? "signal" : "status",
-                    WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
         epoll_ctl(m->epfd, EPOLL_CTL_DEL, s->ipc_fd, NULL);
         close(s->ipc_fd);
         s->pid = 0;
         s->ipc_fd = -1;
         m->rt.ipc_fds[idx] = -1;
+        if (!m->stopping)
+            worker_died(m, idx, st);
     }
     for (int i = 0; i < m->cfg->workers; i++)
         running += m->workers[i].pid > 0;
@@ -158,8 +195,10 @@ static void on_event(struct master *m, void *ptr, uint32_t events)
 {
     if (ptr == &tag_timer) {
         uint64_t ticks;
-        if (read(m->timerfd, &ticks, sizeof ticks) > 0)
+        if (read(m->timerfd, &ticks, sizeof ticks) > 0) {
             tt_tick(m->tt, my_now_ms());
+            respawn_due(m);
+        }
     } else if (ptr == &tag_console) {
         console_accept(m->cs, m->console_fd);
     } else if (is_worker(m, ptr))
@@ -219,6 +258,20 @@ static void shutdown_workers(struct master *m)
     reap(m);
 }
 
+/* Refuses to start next to a live server; a dead one's leftovers are replaced. */
+static int check_not_running(const char *sock_path)
+{
+    int fd = my_unix_connect(sock_path);
+    if (fd >= 0) {
+        close(fd);
+        MY_ERROR("another server is running on %s", sock_path);
+        return -1;
+    }
+    if (access(sock_path, F_OK) == 0)
+        MY_WARN("stale console socket %s found, replacing it", sock_path);
+    return 0;
+}
+
 static int setup(struct master *m)
 {
     sigset_t set;
@@ -233,6 +286,8 @@ static int setup(struct master *m)
     m->sigfd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
     m->epfd = epoll_create1(EPOLL_CLOEXEC);
     if (m->sigfd < 0 || m->epfd < 0)
+        return -1;
+    if (check_not_running(m->cfg->sock_path) < 0)
         return -1;
     if (reg_create(&m->reg, m->cfg->shm_name) < 0) {
         MY_ERROR("shared memory %s: %s", m->cfg->shm_name, strerror(errno));
