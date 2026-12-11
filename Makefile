@@ -46,10 +46,14 @@ endif
 
 RPATH := -Wl,-rpath,'$$ORIGIN/../lib'
 
+CLANG_FORMAT ?= clang-format-14
+FMT_SRC := $(wildcard include/myrieye/*.h lib/*.c server/*.[ch] agent/*.[ch] console/*.[ch] \
+	tests/*.[ch])
+
 PREFIX ?= /usr/local
 UNIT_DIR := $(PREFIX)/lib/systemd/system
 
-.PHONY: all test integration install uninstall clean
+.PHONY: all test integration install uninstall format format-check clang-format-version clean
 .SECONDARY:
 all: $(LIB_SO) $(BINS)
 
@@ -86,6 +90,18 @@ test: $(RUN_BIN)
 
 integration: all $(BUILD)/tests/mkframe
 	BUILD=$(BUILD) tests/integration.sh $(CASES)
+
+# Other clang-format versions format differently, so only 14 is accepted.
+clang-format-version:
+	@$(CLANG_FORMAT) --version 2>/dev/null | grep -q 'version 14\.' || { \
+		echo "error: need clang-format 14 as '$(CLANG_FORMAT)' (sudo apt install clang-format-14)" >&2; \
+		exit 1; }
+
+format: clang-format-version
+	$(CLANG_FORMAT) -i $(FMT_SRC)
+
+format-check: clang-format-version
+	$(CLANG_FORMAT) --dry-run --Werror $(FMT_SRC)
 
 install: all
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(UNIT_DIR) \
