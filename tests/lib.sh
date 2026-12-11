@@ -70,6 +70,12 @@ stop_agents()
     AGENT_PIDS=
 }
 
+# ctl <args...>: runs myrieye-ctl against the test server.
+ctl()
+{
+    "$BIN/myrieye-ctl" -s "$SOCK" "$@"
+}
+
 # wait_log <file> <regex> <seconds>: 0 once the file has a matching line.
 wait_log()
 {
