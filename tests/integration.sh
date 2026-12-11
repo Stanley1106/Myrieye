@@ -241,6 +241,28 @@ wait_online()
     return 1
 }
 
+# exec --all with large commands: the master must keep draining results while it dispatches,
+# or master and worker block on each other's full socket buffers.
+case_exec_all_large_no_ipc_stall()
+{
+    start_server -w 1 -i 2000 || return
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 600 --duration 60 \
+        >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
+    AGENT_PIDS="$AGENT_PIDS $!"
+    wait_online 600 20 || fail "sim agents online: $(online_count)"
+    local cmd i execs=0
+    cmd="echo $(head -c 4000 /dev/zero | tr '\0' x)"
+    ctl exec --all --async "$cmd" >/dev/null || fail "exec --all"
+    for i in $(seq 150); do
+        execs=$(ctl stats | awk '$1 == "execs" {print $2}')
+        [ "$execs" = 600 ] && break
+        sleep 0.1
+    done
+    assert_eq "$execs" 600 "results within 15 s"
+    grep -q 'cannot reach worker' "$TMP/server.log" && fail "dispatch dropped"
+    stop_server
+}
+
 case_worker_respawn()
 {
     start_server -w 4 -i 500 || return
