@@ -35,7 +35,8 @@ static int on_hello(void *ctx, const struct my_hdr *h, const uint8_t *body)
     wc->host_id = host_id;
     wc->gen = gen;
     atomic_fetch_add(&w->reg->sh->hellos, 1);
-    MY_INFO("host %u (%s, %s) online, gen %u", host_id, hello.hostname, ip, gen);
+    MY_INFO("HELLO machine_id=%s host_id=%u gen=%u hostname=%s ip=%s", hello.machine_id, host_id,
+            gen, hello.hostname, ip);
 
     struct my_hello_ack ack = {host_id, w->cfg->hb_interval_ms};
     struct my_buf b;
