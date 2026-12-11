@@ -64,6 +64,25 @@ case_real_agent_registers()
     stop_server
 }
 
+case_ctl_hosts_and_stats()
+{
+    start_server -w 2 -i 500 || return
+    start_agent it-a
+    start_agent it-b
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-b' 3 &&
+        wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "agents did not register"
+    local hosts
+    hosts=$(ctl hosts)
+    assert_eq "$(echo "$hosts" | tail -n +2 | wc -l)" 2 "host rows"
+    echo "$hosts" | grep -q 'it-a\|online' || fail "hosts output: $hosts"
+    ctl stats | grep -qE '^hosts_online +2$' || fail "stats: $(ctl stats)"
+    "$BIN/myrieye-ctl" -s "$TMP/missing.sock" hosts 2>/dev/null
+    assert_eq $? 3 "exit code without a server"
+    "$BIN/myrieye-ctl" -s "$SOCK" bogus 2>/dev/null
+    assert_eq $? 1 "exit code for a bad command"
+    stop_server
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do
