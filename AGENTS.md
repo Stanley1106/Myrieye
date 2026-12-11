@@ -14,6 +14,7 @@
 - One integration case: `tests/integration.sh <case>`
 - Format: `make format`
 - Check format: `make format-check`
+- Install (bins, lib, systemd unit, env example): `sudo make install`, or `make install DESTDIR=/tmp/root` to stage
 - Clean leftovers after a crash: `rm -f /dev/shm/myrieye-* /tmp/myrieye-*.sock`
 
 ## Always
