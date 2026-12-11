@@ -15,7 +15,7 @@ LIB_SRC := $(wildcard lib/*.c)
 LIB_OBJ := $(LIB_SRC:%.c=$(BUILD)/%.o)
 LIB_SO := $(BUILD)/lib/libmyrieye.so
 
-# Binaries: built only when their directory has sources.
+# Binaries: built only once their main.c exists.
 SERVER_SRC := $(wildcard server/*.c)
 AGENT_SRC := $(wildcard agent/*.c)
 CONSOLE_SRC := $(wildcard console/*.c)
@@ -24,13 +24,13 @@ AGENT_OBJ := $(AGENT_SRC:%.c=$(BUILD)/%.o)
 CONSOLE_OBJ := $(CONSOLE_SRC:%.c=$(BUILD)/%.o)
 
 BINS :=
-ifneq ($(SERVER_SRC),)
+ifneq ($(wildcard server/main.c),)
 BINS += $(BUILD)/bin/myrieyed
 endif
-ifneq ($(AGENT_SRC),)
+ifneq ($(wildcard agent/main.c),)
 BINS += $(BUILD)/bin/myrieye-agent
 endif
-ifneq ($(CONSOLE_SRC),)
+ifneq ($(wildcard console/main.c),)
 BINS += $(BUILD)/bin/myrieye-ctl
 endif
 
