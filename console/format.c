@@ -1,5 +1,7 @@
 #include "format.h"
 
+#include <string.h>
+
 #define HOST_ROW "%-5s %-20.20s %-16.16s %-15.15s %6s %6s %6s %-8s %8s %6s\n"
 
 void fmt_age(char *out, size_t n, uint64_t ms)
@@ -53,4 +55,75 @@ void fmt_stats(FILE *f, const struct my_stats *s)
     };
     for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
         fprintf(f, "%-14s %llu\n", rows[i].name, (unsigned long long)rows[i].v);
+}
+
+#define TASK_ROW "%-6s %-6s %-20.20s %-8s %5s %9s %s\n"
+
+void fmt_tasks_header(FILE *f)
+{
+    fprintf(f, TASK_ROW, "TASK", "HOST", "HOSTNAME", "STATE", "EXIT", "DURATION", "COMMAND");
+}
+
+void fmt_task_row(FILE *f, const struct my_task_info *t)
+{
+    char id[12], host[12], code[12] = "-", dur[16] = "-";
+    snprintf(id, sizeof id, "%u", t->task_id);
+    snprintf(host, sizeof host, "%u", t->host_id);
+    if (t->state == MY_TASK_DONE) {
+        snprintf(code, sizeof code, "%d", t->exit_code);
+        snprintf(dur, sizeof dur, "%ums", t->duration_ms);
+    }
+    fprintf(f, TASK_ROW, id, host, t->hostname, my_task_state_name(t->state), code, dur,
+            t->command);
+}
+
+static void fmt_flags(char *out, size_t n, uint8_t flags)
+{
+    snprintf(out, n, "%s%s%s", flags & MY_EXEC_TRUNCATED ? "truncated" : "",
+             (flags & MY_EXEC_TRUNCATED) && (flags & MY_EXEC_TIMED_OUT) ? "," : "",
+             flags & MY_EXEC_TIMED_OUT ? "timed_out" : "");
+    if (!out[0])
+        snprintf(out, n, "-");
+}
+
+void fmt_task_detail(FILE *f, const struct my_task_info *t)
+{
+    char flags[32];
+    fmt_flags(flags, sizeof flags, t->flags);
+    fprintf(f, "task:     %u\n", t->task_id);
+    fprintf(f, "host:     %u (%s)\n", t->host_id, t->hostname);
+    fprintf(f, "state:    %s\n", my_task_state_name(t->state));
+    if (t->fail_code)
+        fprintf(f, "error:    %s\n", my_err_name(t->fail_code));
+    if (t->state == MY_TASK_DONE) {
+        fprintf(f, "exit:     %d\n", t->exit_code);
+        fprintf(f, "duration: %u ms\n", t->duration_ms);
+    }
+    fprintf(f, "flags:    %s\n", flags);
+    fprintf(f, "command:  %s\n", t->command);
+    if (t->out_len) {
+        fputc('\n', f);
+        fwrite(t->out, 1, t->out_len, f);
+        if (t->out[t->out_len - 1] != '\n')
+            fputc('\n', f);
+    }
+}
+
+void fmt_exec_summary(FILE *f, const struct my_task_info *t)
+{
+    if (t->state == MY_TASK_DONE) {
+        char flags[32] = "";
+        if (t->flags) {
+            fmt_flags(flags + 2, sizeof flags - 2, t->flags);
+            memcpy(flags, " [", 2);
+            strcat(flags, "]");
+        }
+        fprintf(f, "[%s] task=%u exit=%d (%u ms)%s\n", t->hostname, t->task_id, t->exit_code,
+                t->duration_ms, flags);
+    } else {
+        fprintf(f, "[%s] task=%u %s", t->hostname, t->task_id, my_task_state_name(t->state));
+        if (t->fail_code)
+            fprintf(f, " (%s)", my_err_name(t->fail_code));
+        fputc('\n', f);
+    }
 }
