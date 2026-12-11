@@ -39,7 +39,7 @@ CLI. Wire formats are in [PROTOCOL.md](PROTOCOL.md).
 |---|---|---|
 | POSIX shared memory `/myrieye-<uid>` (`server/registry.c`) | master and every worker | host registry (4096 slots: identity, metrics, online, owning worker, generation) and atomic counters for `stats` |
 | Robust process-shared mutex in that segment | master and every worker | guards the registry; a process that dies holding it is detected (`EOWNERDEAD`) and the lock is recovered |
-| `socketpair(AF_UNIX, SOCK_SEQPACKET)`, one per worker (`server/ipc.c`) | master and one worker | ROUTE_EXEC, ROUTE_EXEC_RESULT, ROUTE_HOST_UP / DOWN, SHUTDOWN: one frame per message |
+| `socketpair(AF_UNIX, SOCK_SEQPACKET)`, one per worker (`server/ipc.c`) | master and one worker | ROUTE_EXEC, ROUTE_EXEC_RESULT, ROUTE_HOST_UP / DOWN, SHUTDOWN: one frame per message. The master never blocks on it: frames wait in a per-worker queue flushed on EPOLLOUT |
 | Unix domain socket, mode 0600 | ctl and master | operator requests; only the owning user can connect |
 | TCP | agent and worker | HELLO, HEARTBEAT, EXEC, EXEC_RESULT |
 
