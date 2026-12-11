@@ -29,11 +29,12 @@ start_server()
     setsid "$BIN/myrieyed" -p "$PORT" -n "$SHM" -s "$SOCK" -a "$AUDIT" -t "$TOKEN" "$@" \
         2>>"$TMP/server.log" &
     SRV_PID=$!
+    # wait until the server answers: a stale socket file from a killed server may still exist
     for _ in $(seq 50); do
-        [ -S "$SOCK" ] && return 0
+        "$BIN/myrieye-ctl" -s "$SOCK" stats >/dev/null 2>&1 && return 0
         sleep 0.1
     done
-    fail "server did not create $SOCK"
+    fail "server did not answer on $SOCK"
     return 1
 }
 

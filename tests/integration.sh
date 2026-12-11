@@ -47,9 +47,9 @@ case_silent_peer_closed()
 {
     start_server -w 2 || return
     peer_open
-    peer_read 8
+    peer_read 7
     peer_close
-    assert_eq "$PEER_EOF" 1 "silent peer closed within 8 s"
+    assert_eq "$PEER_EOF" 1 "silent peer closed within 7 s"
     assert_eq "$PEER_OUT" "" "no bytes sent to a silent peer"
     stop_server
 }
@@ -182,6 +182,146 @@ case_sim_100_agents()
     assert_eq "$?" 0 "simulator exit code"
     grep -q 'connections ok=100 failed=0' "$TMP/sim.out" || fail "summary: $(cat "$TMP/sim.out")"
     stop_server
+}
+
+# online_count: hosts shown online by ctl.
+online_count()
+{
+    ctl hosts | tail -n +2 | grep -c ' online '
+}
+
+# wait_online <n> <seconds>
+wait_online()
+{
+    local i
+    for i in $(seq $(($2 * 10))); do
+        [ "$(online_count)" = "$1" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+case_worker_respawn()
+{
+    start_server -w 4 -i 500 || return
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 20 --duration 30 \
+        --hb-ms 300 >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
+    local sim=$!
+    AGENT_PIDS="$AGENT_PIDS $sim"
+    wait_online 20 5 || fail "sim agents did not come online"
+    local victim
+    victim=$(pgrep -P "$SRV_PID" | head -1)
+    kill -9 "$victim"
+    local i n=0
+    for i in $(seq 30); do
+        n=$(pgrep -g "$SRV_PID" | grep -vx "$victim" | wc -l)
+        [ "$n" = 5 ] && break
+        sleep 0.1
+    done
+    assert_eq "$n" 5 "processes after respawn"
+    wait_online 20 10 || fail "online after respawn: $(online_count)"
+    grep -q 'worker .* died' "$TMP/server.log" || fail "no worker death logged"
+    stop_server
+}
+
+case_worker_death_fails_task()
+{
+    start_server -w 2 -i 500 || return
+    start_agent it-a
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "it-a did not register"
+    local id owner
+    id=$(ctl exec 1 --async sleep 5 | awk 'NR == 2 {print $1}')
+    wait_state "$id" '^SENT$' 2 || fail "task $id not sent"
+    owner=$(grep 'HELLO machine_id=it-a' "$TMP/server.log" | sed -n 's/.* pid=\([0-9]*\) .*/\1/p')
+    kill -9 "$owner"
+    wait_state "$id" '^FAILED$' 3 || fail "task $id: $(ctl task "$id")"
+    ctl task "$id" | grep -q WORKER_DIED || fail "error of task $id: $(ctl task "$id")"
+    stop_server
+}
+
+case_duplicate_machine_takeover()
+{
+    start_server -w 2 -i 500 || return
+    start_agent it-dup
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-dup' 3 || fail "first it-dup did not register"
+    local first=$AGENT_PID
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --machine-id it-dup \
+        2>>"$TMP/agent-it-dup-2.log" &
+    AGENT_PIDS="$AGENT_PIDS $!"
+    wait_log "$TMP/agent-it-dup.log" 'reconnecting' 5 || fail "older agent was not taken over"
+    # the hosts table shows hostnames, so count rows: both agents share one slot
+    assert_eq "$(ctl hosts | tail -n +2 | wc -l)" 1 "rows for it-dup"
+    wait_online 1 3 || fail "it-dup not online"
+    kill "$first" 2>/dev/null
+    stop_server
+}
+
+case_restart_after_sigkill()
+{
+    start_server -w 2 || return
+    kill -KILL -- "-$SRV_PID"
+    wait "$SRV_PID" 2>/dev/null
+    SRV_PID=
+    [ -e "/dev/shm$SHM" ] && [ -S "$SOCK" ] || fail "expected stale ipc after kill -9"
+    start_server -w 2 || return
+    ctl hosts >/dev/null || fail "hosts after restart"
+    grep -q 'stale' "$TMP/server.log" || fail "no stale-ipc warning"
+    stop_server
+    assert_eq "$SRV_STATUS" 0 "exit status"
+    assert_no_ipc
+}
+
+case_refuses_second_server()
+{
+    start_server -w 2 || return
+    timeout 3 "$BIN/myrieyed" -p "$((PORT + 1))" -n "$SHM" -s "$SOCK" -a "$AUDIT" -t "$TOKEN" \
+        2>>"$TMP/server2.log"
+    assert_eq "$?" 1 "second server exit code"
+    ctl hosts >/dev/null || fail "first server broken by the second"
+    stop_server
+}
+
+case_oversize_frame_closed()
+{
+    start_server -w 2 || return
+    peer_open
+    printf '\x4d\x59\x01\x00\x00\x02\x00\x00\x00\x00\x00\x01\x00\x20\x00\x00\x00\x00\x00\x00' >&3
+    peer_read 1
+    peer_close
+    assert_eq "$PEER_EOF" 1 "oversize frame closed within 1 s"
+    ctl hosts >/dev/null || fail "hosts after an oversize frame"
+    stop_server
+}
+
+case_sigint_process_group()
+{
+    start_server -w 4 -i 500 || return
+    start_agent it-a
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "it-a did not register"
+    ctl exec 1 true >/dev/null || fail "exec before shutdown"
+    stop_server
+    assert_eq "$SRV_STATUS" 0 "exit status"
+    assert_no_ipc
+    assert_eq "$(grep -c $'\tDONE\t' "$AUDIT")" 1 "audit DONE lines"
+}
+
+case_double_sigint()
+{
+    start_server -w 4 -i 500 || return
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 50 --duration 30 \
+        --hb-ms 200 >/dev/null 2>>"$TMP/agent-sim.log" &
+    AGENT_PIDS="$AGENT_PIDS $!"
+    wait_online 50 5 || fail "sim agents did not come online"
+    local t0=$SECONDS
+    kill -INT -- "-$SRV_PID"
+    sleep 0.1
+    kill -INT -- "-$SRV_PID" 2>/dev/null
+    wait "$SRV_PID"
+    SRV_STATUS=$?
+    SRV_PID=
+    [ $((SECONDS - t0)) -le 2 ] || fail "shutdown took $((SECONDS - t0)) s"
+    assert_eq "$SRV_STATUS" 0 "exit status"
+    assert_no_ipc
 }
 
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
