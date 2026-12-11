@@ -1,0 +1,271 @@
+#include "master.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/resource.h>
+#include <sys/signalfd.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "ipc.h"
+#include "myrieye/clock.h"
+#include "myrieye/log.h"
+#include "myrieye/net.h"
+#include "myrieye/proto.h"
+#include "registry.h"
+#include "worker.h"
+
+#define MAX_EVENTS 32
+
+struct wslot {
+    pid_t pid; /* 0 when not running */
+    int ipc_fd;
+};
+
+struct master {
+    const struct srv_config *cfg;
+    struct registry reg;
+    int listen_fd, console_fd, epfd, sigfd;
+    struct wslot workers[SRV_MAX_WORKERS];
+    int stopping;
+};
+
+static int tag_sig, tag_console;
+
+static void raise_nofile(void)
+{
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+        rl.rlim_cur = rl.rlim_max;
+        setrlimit(RLIMIT_NOFILE, &rl);
+    }
+}
+
+static int spawn_worker(struct master *m, int idx)
+{
+    int sv[2];
+    if (ipc_pair(sv) < 0)
+        return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(sv[0]);
+        close(sv[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(sv[0]);
+        close(m->console_fd);
+        close(m->epfd);
+        close(m->sigfd);
+        for (int i = 0; i < m->cfg->workers; i++)
+            if (m->workers[i].pid > 0)
+                close(m->workers[i].ipc_fd);
+        worker_main(idx, sv[1], m->listen_fd, &m->reg, m->cfg);
+    }
+    close(sv[1]);
+    m->workers[idx].pid = pid;
+    m->workers[idx].ipc_fd = sv[0];
+    struct epoll_event e = {.events = EPOLLIN, .data.ptr = &m->workers[idx]};
+    epoll_ctl(m->epfd, EPOLL_CTL_ADD, sv[0], &e);
+    MY_INFO("worker %d started (pid %d)", idx, (int)pid);
+    return 0;
+}
+
+static struct wslot *slot_by_pid(struct master *m, pid_t pid)
+{
+    for (int i = 0; i < m->cfg->workers; i++)
+        if (m->workers[i].pid == pid)
+            return &m->workers[i];
+    return NULL;
+}
+
+/* Reaps every exited child; returns how many workers are still running. */
+static int reap(struct master *m)
+{
+    pid_t pid;
+    int st, running = 0;
+    while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
+        struct wslot *s = slot_by_pid(m, pid);
+        if (!s)
+            continue;
+        int idx = (int)(s - m->workers);
+        if (!m->stopping)
+            MY_WARN("worker %d (pid %d) died: %s %d", idx, (int)pid,
+                    WIFSIGNALED(st) ? "signal" : "status",
+                    WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
+        epoll_ctl(m->epfd, EPOLL_CTL_DEL, s->ipc_fd, NULL);
+        close(s->ipc_fd);
+        s->pid = 0;
+        s->ipc_fd = -1;
+    }
+    for (int i = 0; i < m->cfg->workers; i++)
+        running += m->workers[i].pid > 0;
+    return running;
+}
+
+static void on_worker_msg(struct master *m, struct wslot *s)
+{
+    struct my_buf scratch;
+    struct my_hdr h;
+    const uint8_t *body;
+    my_buf_init(&scratch, MY_HDR_LEN + MY_MAX_BODY);
+    int rc = ipc_recv(s->ipc_fd, &scratch, &h, &body);
+    if (rc <= 0) {
+        /* the worker is exiting; SIGCHLD does the cleanup */
+        epoll_ctl(m->epfd, EPOLL_CTL_DEL, s->ipc_fd, NULL);
+    } else if (h.opcode == MY_OP_ROUTE_HOST_UP || h.opcode == MY_OP_ROUTE_HOST_DOWN) {
+        struct my_rd r;
+        my_rd_init(&r, body, h.body_len);
+        uint32_t host_id = my_rd_u32(&r), gen = my_rd_u32(&r);
+        if (my_rd_ok(&r))
+            MY_DEBUG("%s host %u gen %u", my_op_name(h.opcode), host_id, gen);
+    } else {
+        MY_WARN("unexpected %s from worker %d", my_op_name(h.opcode), (int)(s - m->workers));
+    }
+    my_buf_free(&scratch);
+}
+
+static void kill_all(struct master *m, int sig)
+{
+    for (int i = 0; i < m->cfg->workers; i++)
+        if (m->workers[i].pid > 0)
+            kill(m->workers[i].pid, sig);
+}
+
+/* Asks every worker to stop, waits up to the grace period, then SIGKILLs the rest.
+ * A second SIGINT/SIGTERM skips the wait. */
+static void shutdown_workers(struct master *m)
+{
+    m->stopping = 1;
+    for (int i = 0; i < m->cfg->workers; i++)
+        if (m->workers[i].pid > 0 && ipc_send(m->workers[i].ipc_fd, MY_OP_SHUTDOWN, 0, NULL) < 0)
+            kill(m->workers[i].pid, SIGTERM);
+
+    uint64_t deadline = my_now_ms() + MASTER_SHUTDOWN_GRACE_MS;
+    while (reap(m) > 0) {
+        uint64_t now = my_now_ms();
+        if (now >= deadline) {
+            MY_WARN("workers did not stop within %d ms; killing them", MASTER_SHUTDOWN_GRACE_MS);
+            break;
+        }
+        struct epoll_event ev;
+        int n = epoll_wait(m->epfd, &ev, 1, (int)(deadline - now));
+        if (n == 1 && ev.data.ptr == &tag_sig) {
+            struct signalfd_siginfo si;
+            while (read(m->sigfd, &si, sizeof si) == sizeof si)
+                if (si.ssi_signo == SIGINT || si.ssi_signo == SIGTERM) {
+                    MY_WARN("second signal: killing workers now");
+                    deadline = 0;
+                }
+        } else if (n == 1 && ev.data.ptr != &tag_console) {
+            on_worker_msg(m, ev.data.ptr);
+        }
+    }
+    kill_all(m, SIGKILL);
+    for (int i = 0; i < m->cfg->workers; i++)
+        if (m->workers[i].pid > 0)
+            waitpid(m->workers[i].pid, NULL, 0);
+    reap(m);
+}
+
+static int setup(struct master *m)
+{
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGCHLD);
+    if (sigprocmask(SIG_BLOCK, &set, NULL) < 0)
+        return -1;
+    signal(SIGPIPE, SIG_IGN);
+    raise_nofile();
+    m->sigfd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
+    m->epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (m->sigfd < 0 || m->epfd < 0)
+        return -1;
+    if (reg_create(&m->reg, m->cfg->shm_name) < 0) {
+        MY_ERROR("shared memory %s: %s", m->cfg->shm_name, strerror(errno));
+        return -1;
+    }
+    m->listen_fd = my_tcp_listen(m->cfg->bind, m->cfg->port, 1024);
+    if (m->listen_fd < 0) {
+        MY_ERROR("listen %s:%u: %s", m->cfg->bind, m->cfg->port, strerror(errno));
+        return -1;
+    }
+    m->console_fd = my_unix_listen(m->cfg->sock_path, 0600, 64);
+    if (m->console_fd < 0) {
+        MY_ERROR("console socket %s: %s", m->cfg->sock_path, strerror(errno));
+        return -1;
+    }
+    struct epoll_event e = {.events = EPOLLIN, .data.ptr = &tag_sig};
+    epoll_ctl(m->epfd, EPOLL_CTL_ADD, m->sigfd, &e);
+    return 0;
+}
+
+static void cleanup(struct master *m)
+{
+    if (m->console_fd >= 0) {
+        close(m->console_fd);
+        unlink(m->cfg->sock_path);
+    }
+    if (m->listen_fd >= 0)
+        close(m->listen_fd);
+    if (m->reg.sh)
+        reg_destroy(&m->reg);
+    if (m->epfd >= 0)
+        close(m->epfd);
+    if (m->sigfd >= 0)
+        close(m->sigfd);
+}
+
+int master_run(const struct srv_config *c)
+{
+    static struct master m;
+    m = (struct master){.cfg = c, .listen_fd = -1, .console_fd = -1, .epfd = -1, .sigfd = -1};
+    if (setup(&m) < 0) {
+        cleanup(&m);
+        return 1;
+    }
+    worker_master_pid = getpid();
+    for (int i = 0; i < c->workers; i++)
+        if (spawn_worker(&m, i) < 0) {
+            MY_ERROR("fork worker %d: %s", i, strerror(errno));
+            shutdown_workers(&m);
+            cleanup(&m);
+            return 1;
+        }
+    MY_INFO("listening on %s:%u, console %s, %d workers", c->bind, c->port, c->sock_path,
+            c->workers);
+
+    struct epoll_event evs[MAX_EVENTS];
+    while (!m.stopping) {
+        int n = epoll_wait(m.epfd, evs, MAX_EVENTS, -1);
+        if (n < 0 && errno != EINTR) {
+            MY_ERROR("epoll_wait: %s", strerror(errno));
+            break;
+        }
+        for (int i = 0; i < n && !m.stopping; i++) {
+            if (evs[i].data.ptr == &tag_sig) {
+                struct signalfd_siginfo si;
+                while (read(m.sigfd, &si, sizeof si) == sizeof si) {
+                    if (si.ssi_signo == SIGCHLD) {
+                        reap(&m);
+                    } else {
+                        MY_INFO("%s received, shutting down", strsignal((int)si.ssi_signo));
+                        m.stopping = 1;
+                    }
+                }
+            } else {
+                on_worker_msg(&m, evs[i].data.ptr);
+            }
+        }
+    }
+    shutdown_workers(&m);
+    cleanup(&m);
+    MY_INFO("shutdown complete");
+    return 0;
+}
