@@ -38,4 +38,33 @@ enum my_opcode {
 const char *my_op_name(uint16_t op);     /* "HELLO"; "UNKNOWN" otherwise */
 uint32_t my_op_max_body(uint16_t op);    /* table value; MY_MAX_BODY for unknown */
 
+struct my_hdr {
+    uint16_t opcode;
+    uint8_t flags;
+    uint32_t req_id;
+    uint32_t body_len;
+};
+
+/* Appends header + body with crc set. -1/EMSGSIZE if body_len exceeds the opcode's limit.
+ * body must not point into out (out may be reallocated). */
+int my_frame_encode(struct my_buf *out, uint16_t opcode, uint8_t flags, uint32_t req_id,
+                    const void *body, uint32_t body_len);
+
+enum my_parse_rc {
+    MY_PARSE_OK = 1,
+    MY_PARSE_NEED_MORE = 0,
+    MY_PARSE_BAD_MAGIC = -1,
+    MY_PARSE_BAD_VERSION = -2,
+    MY_PARSE_BAD_RESERVED = -3,
+    MY_PARSE_TOO_LARGE = -4,
+    MY_PARSE_BAD_CRC = -5
+};
+
+/* Validates magic, version, reserved and body_len <= min(MY_MAX_BODY, my_op_max_body(op))
+ * as soon as 20 bytes are present; NEED_MORE only for a valid header. On OK sets *hdr,
+ * *body (points into data) and *frame_len. */
+int my_frame_parse(const uint8_t *data, size_t len, struct my_hdr *hdr, const uint8_t **body,
+                   size_t *frame_len);
+const char *my_parse_strerror(int rc);
+
 #endif
