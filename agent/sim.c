@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "agent.h"
+#include "backoff.h"
 #include "myrieye/clock.h"
 #include "myrieye/log.h"
 #include "session.h"
@@ -72,6 +73,58 @@ static int send_heartbeat(struct session *s, struct sim *sim, unsigned *seed, ui
     return rc;
 }
 
+/* One connected session: heartbeats and EXEC replies until stop (returns 0) or a lost
+ * connection (returns -1). */
+static int sim_session(struct sim *sim, struct session *s, unsigned *seed)
+{
+    const struct agent_config *c = sim->cfg;
+    struct stats *st = &sim->st;
+    uint32_t hb = c->hb_ms ? c->hb_ms : s->hb_interval_ms, req = 0, pending = 0;
+    uint64_t next_hb = my_now_ms() + (uint64_t)(rand_r(seed) % hb), sent_us = 0;
+    struct pollfd pfd = {.fd = s->fd, .events = POLLIN};
+    while (!atomic_load(&sim->stop)) {
+        uint64_t now = my_now_ms();
+        if (now >= next_hb) {
+            if (send_heartbeat(s, sim, seed, ++req) < 0)
+                return -1;
+            pending = req;
+            sent_us = my_now_us();
+            next_hb = now + hb;
+        }
+        int wait = (int)(next_hb - now < SIM_POLL_MS ? next_hb - now : SIM_POLL_MS);
+        int n = poll(&pfd, 1, wait);
+        if (n < 0 && errno != EINTR)
+            return -1;
+        if (n <= 0)
+            continue;
+        struct my_hdr h;
+        const uint8_t *body;
+        if (session_recv(s, &h, &body) <= 0)
+            return -1;
+        atomic_fetch_add(&st->recv, 1);
+        if (h.opcode == MY_OP_HEARTBEAT_ACK && h.req_id == pending) {
+            stats_record(st->rtt, my_now_us() - sent_us);
+            pending = 0;
+        } else if (h.opcode == MY_OP_EXEC && reply_exec(s, st, &h, body) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Sleeps up to ms unless the run stops; returns 1 when stopping. */
+static int sim_sleep(struct sim *sim, uint32_t ms)
+{
+    for (uint64_t end = my_now_ms() + ms; my_now_ms() < end;) {
+        if (atomic_load(&sim->stop))
+            return 1;
+        struct timespec ts = {0, SIM_POLL_MS * 1000000L};
+        nanosleep(&ts, NULL);
+    }
+    return atomic_load(&sim->stop);
+}
+
+/* One simulated host: connects, runs, and reconnects with backoff like a real agent. */
 static void *sim_thread_main(void *arg)
 {
     struct sim_thread *th = arg;
@@ -86,58 +139,31 @@ static void *sim_thread_main(void *arg)
     snprintf(hello.os, sizeof hello.os, "Simulated");
     snprintf(hello.version, sizeof hello.version, "0.1-sim");
 
-    struct session s;
-    uint64_t t0 = my_now_us();
-    if (session_open(&s, c, &hello, AGENT_IO_TIMEOUT_MS) < 0) {
-        MY_WARN("%s: connect failed: %s", hello.machine_id, strerror(errno));
-        atomic_fetch_add(&st->conn_fail, 1);
-        return NULL;
-    }
-    stats_record(st->connect, my_now_us() - t0);
-    atomic_fetch_add(&st->conn_ok, 1);
-    atomic_fetch_add(&st->active, 1);
-
     unsigned seed = (unsigned)th->idx * 2654435761u;
-    uint32_t hb = c->hb_ms ? c->hb_ms : s.hb_interval_ms, req = 0, pending = 0;
-    uint64_t next_hb = my_now_ms() + (uint64_t)(rand_r(&seed) % hb), sent_us = 0;
-    struct pollfd pfd = {.fd = s.fd, .events = POLLIN};
+    uint32_t delay = 0;
     while (!atomic_load(&sim->stop)) {
-        uint64_t now = my_now_ms();
-        if (now >= next_hb) {
-            if (send_heartbeat(&s, sim, &seed, ++req) < 0)
-                goto lost;
-            pending = req;
-            sent_us = my_now_us();
-            next_hb = now + hb;
+        struct session s;
+        uint64_t t0 = my_now_us();
+        if (session_open(&s, c, &hello, AGENT_IO_TIMEOUT_MS) < 0) {
+            MY_WARN("%s: connect failed: %s", hello.machine_id, strerror(errno));
+            atomic_fetch_add(&st->conn_fail, 1);
+        } else {
+            stats_record(st->connect, my_now_us() - t0);
+            atomic_fetch_add(&st->conn_ok, 1);
+            atomic_fetch_add(&st->active, 1);
+            delay = 0;
+            int lost = sim_session(sim, &s, &seed) < 0 && !atomic_load(&sim->stop);
+            atomic_fetch_sub(&st->active, 1);
+            session_close(&s);
+            if (!lost)
+                break;
+            MY_WARN("%s: connection lost", hello.machine_id);
+            atomic_fetch_add(&st->errors, 1);
         }
-        int wait = (int)(next_hb - now < SIM_POLL_MS ? next_hb - now : SIM_POLL_MS);
-        int n = poll(&pfd, 1, wait);
-        if (n < 0 && errno != EINTR)
-            goto lost;
-        if (n <= 0)
-            continue;
-        struct my_hdr h;
-        const uint8_t *body;
-        if (session_recv(&s, &h, &body) <= 0)
-            goto lost;
-        atomic_fetch_add(&st->recv, 1);
-        if (h.opcode == MY_OP_HEARTBEAT_ACK && h.req_id == pending) {
-            stats_record(st->rtt, my_now_us() - sent_us);
-            pending = 0;
-        } else if (h.opcode == MY_OP_EXEC && reply_exec(&s, st, &h, body) < 0) {
-            goto lost;
-        }
+        delay = backoff_next(delay, &seed);
+        if (sim_sleep(sim, delay))
+            break;
     }
-    atomic_fetch_sub(&st->active, 1);
-    session_close(&s);
-    return NULL;
-lost:
-    if (!atomic_load(&sim->stop)) {
-        MY_WARN("%s: connection lost", hello.machine_id);
-        atomic_fetch_add(&st->errors, 1);
-    }
-    atomic_fetch_sub(&st->active, 1);
-    session_close(&s);
     return NULL;
 }
 
