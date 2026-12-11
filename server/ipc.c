@@ -8,6 +8,7 @@
 
 #define IPC_SEND_TIMEOUT_MS 1000
 #define IPC_MSG_MAX (MY_HDR_LEN + MY_MAX_BODY)
+#define IPC_OUTQ_MAX (64u << 20)
 
 int ipc_pair(int sv[2])
 {
@@ -46,6 +47,46 @@ int ipc_send(int fd, uint16_t op, uint32_t req_id, const struct my_buf *body)
     my_buf_free(&f);
     errno = e;
     return rc;
+}
+
+void ipc_out_init(struct ipc_out *o, int fd)
+{
+    o->fd = fd;
+    my_buf_init(&o->q, IPC_OUTQ_MAX);
+}
+
+void ipc_out_reset(struct ipc_out *o)
+{
+    my_buf_free(&o->q);
+    ipc_out_init(o, -1);
+}
+
+int ipc_queue(struct ipc_out *o, uint16_t op, uint32_t req_id, const struct my_buf *body)
+{
+    if (o->fd < 0) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    return my_frame_encode(&o->q, op, 0, req_id, body ? my_buf_ptr(body) : NULL,
+                           body ? (uint32_t)body->len : 0);
+}
+
+int ipc_out_flush(struct ipc_out *o)
+{
+    while (o->q.len) {
+        const uint8_t *p = my_buf_ptr(&o->q);
+        size_t n = MY_HDR_LEN + ((size_t)p[12] << 24 | (size_t)p[13] << 16 | (size_t)p[14] << 8 |
+                                 p[15]); /* body_len, big-endian */
+        ssize_t w = send(o->fd, p, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return 0;
+        if (w != (ssize_t)n)
+            return -1;
+        my_buf_consume(&o->q, n);
+    }
+    return 1;
 }
 
 int ipc_recv(int fd, struct my_buf *scratch, struct my_hdr *hdr, const uint8_t **body)
