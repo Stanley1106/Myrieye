@@ -1,0 +1,13 @@
+build/
+docs/superpowers/
+notes/
+*.local.md
+.claude/settings.local.json
+*.env
+!packaging/agent.env.example
+*.log
+core
+core.*
+vgcore.*
+.vscode/
+.idea/
