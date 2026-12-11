@@ -160,6 +160,14 @@ struct task *tt_next_for_host(struct task_table *tt, uint32_t host_id)
     return first;
 }
 
+struct task *tt_running_for(struct task_table *tt, uint32_t host_id)
+{
+    for (struct task *t = tt->live.head; t; t = t->next)
+        if (t->host_id == host_id && t->state == MY_TASK_SENT)
+            return t;
+    return NULL;
+}
+
 void tt_mark_sent(struct task_table *tt, struct task *t, uint32_t gen, uint64_t now_mono)
 {
     t->state = MY_TASK_SENT;

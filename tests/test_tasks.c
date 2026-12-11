@@ -162,6 +162,19 @@ static void test_tt_page_filter(void)
     tt_free(tt);
 }
 
+static void test_tt_running_for(void)
+{
+    struct task_table *tt = tt_new(NULL, NULL);
+    struct task *a = mk(tt, 1, "a", 0);
+    mk(tt, 1, "b", 0);
+    T_ASSERT(tt_running_for(tt, 1) == NULL);
+    tt_mark_sent(tt, a, 4, 0);
+    T_ASSERT(tt_running_for(tt, 1) == a);
+    T_EQ_U(tt_running_for(tt, 1)->gen, 4u);
+    T_ASSERT(tt_running_for(tt, 2) == NULL);
+    tt_free(tt);
+}
+
 static void test_audit_line_escaping(void)
 {
     char path[64], line[512];
@@ -201,6 +214,7 @@ int main(void)
     T_RUN(test_tt_evicts_finished);
     T_RUN(test_tt_events);
     T_RUN(test_tt_page_filter);
+    T_RUN(test_tt_running_for);
     T_RUN(test_audit_line_escaping);
     T_DONE();
 }
