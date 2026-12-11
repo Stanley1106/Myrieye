@@ -1,0 +1,72 @@
+#include "agent_handlers.h"
+
+#include <errno.h>
+#include <unistd.h>
+
+#include "myrieye/clock.h"
+#include "myrieye/log.h"
+#include "myrieye/msg.h"
+#include "myrieye/net.h"
+#include "worker.h"
+
+static int on_hello(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    struct wconn *wc = ctx;
+    struct worker *w = wc->w;
+    struct my_hello hello;
+    if (wc->helloed || my_dec_hello(body, h->body_len, &hello) < 0) {
+        wconn_error(wc, h->req_id, MY_ERR_PROTOCOL, "bad hello", 1);
+        return 0;
+    }
+    if (!my_constant_time_eq(hello.token, w->cfg->token)) {
+        MY_WARN("conn %u: bad token from machine %s", wc->c.id, hello.machine_id);
+        wconn_error(wc, h->req_id, MY_ERR_AUTH, "bad token", 1);
+        return 0;
+    }
+    char ip[46] = "";
+    my_peer_ip(wc->c.fd, ip);
+    uint32_t host_id, gen;
+    if (reg_host_up(w->reg, &hello, ip, (int16_t)w->idx, getpid(), &host_id, &gen) < 0) {
+        MY_WARN("conn %u: registry full, rejecting %s", wc->c.id, hello.machine_id);
+        wconn_error(wc, h->req_id, MY_ERR_FULL, "host table full", 1);
+        return 0;
+    }
+    wc->helloed = 1;
+    wc->host_id = host_id;
+    wc->gen = gen;
+    atomic_fetch_add(&w->reg->sh->hellos, 1);
+    MY_INFO("host %u (%s, %s) online, gen %u", host_id, hello.hostname, ip, gen);
+
+    struct my_hello_ack ack = {host_id, w->cfg->hb_interval_ms};
+    struct my_buf b;
+    my_buf_init(&b, 64);
+    my_enc_hello_ack(&b, &ack);
+    int rc = wconn_reply(wc, MY_OP_HELLO_ACK, h->req_id, &b);
+    my_buf_free(&b);
+    worker_notify_host(w, MY_OP_ROUTE_HOST_UP, host_id, gen);
+    return rc;
+}
+
+static int on_heartbeat(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    struct wconn *wc = ctx;
+    struct my_metrics m;
+    if (my_dec_metrics(body, h->body_len, &m) < 0) {
+        wconn_error(wc, h->req_id, MY_ERR_PROTOCOL, "bad heartbeat", 1);
+        return 0;
+    }
+    if (reg_heartbeat(wc->w->reg, wc->host_id, wc->gen, &m) < 0) {
+        /* a newer connection for the same machine took the slot */
+        MY_INFO("conn %u: host %u replaced by a newer connection", wc->c.id, wc->host_id);
+        wc->c.closing = 1;
+        return 0;
+    }
+    atomic_fetch_add(&wc->w->reg->sh->heartbeats, 1);
+    return wconn_reply(wc, MY_OP_HEARTBEAT_ACK, h->req_id, NULL);
+}
+
+const struct my_handler agent_handlers[] = {
+    {MY_OP_HELLO, on_hello},
+    {MY_OP_HEARTBEAT, on_heartbeat},
+};
+const size_t agent_handlers_len = sizeof agent_handlers / sizeof agent_handlers[0];
