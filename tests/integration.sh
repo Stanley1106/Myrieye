@@ -324,6 +324,27 @@ case_double_sigint()
     assert_no_ipc
 }
 
+case_install_tree()
+{
+    local root=$TMP/root san=
+    [ "$BUILD" = build/san ] && san=SAN=1
+    make -s install DESTDIR="$root" $san >/dev/null || fail "make install"
+    local f
+    for f in usr/local/bin/myrieyed usr/local/bin/myrieye-agent usr/local/bin/myrieye-ctl \
+        usr/local/lib/libmyrieye.so usr/local/lib/systemd/system/myrieye-agent.service \
+        etc/myrieye/agent.env.example; do
+        [ -e "$root/$f" ] || fail "missing $f"
+    done
+    assert_eq "$(stat -c %a "$root/etc/myrieye/agent.env.example")" 600 "env example mode"
+    readelf -d "$root/usr/local/bin/myrieye-agent" | grep -q 'RUNPATH.*\$ORIGIN/../lib' ||
+        fail "agent RUNPATH"
+    LD_LIBRARY_PATH= "$root/usr/local/bin/myrieye-ctl" -h >/dev/null || fail "installed ctl runs"
+    grep -q '^ExecStart=/usr/local/bin/myrieye-agent ' \
+        "$root/usr/local/lib/systemd/system/myrieye-agent.service" || fail "unit ExecStart"
+    make -s uninstall DESTDIR="$root" $san >/dev/null || fail "make uninstall"
+    [ -z "$(find "$root" -type f)" ] || fail "left after uninstall: $(find "$root" -type f)"
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do

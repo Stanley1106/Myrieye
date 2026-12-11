@@ -46,7 +46,10 @@ endif
 
 RPATH := -Wl,-rpath,'$$ORIGIN/../lib'
 
-.PHONY: all test integration clean
+PREFIX ?= /usr/local
+UNIT_DIR := $(PREFIX)/lib/systemd/system
+
+.PHONY: all test integration install uninstall clean
 .SECONDARY:
 all: $(LIB_SO) $(BINS)
 
@@ -83,6 +86,21 @@ test: $(RUN_BIN)
 
 integration: all $(BUILD)/tests/mkframe
 	BUILD=$(BUILD) tests/integration.sh $(CASES)
+
+install: all
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(UNIT_DIR) \
+		$(DESTDIR)/etc/myrieye
+	install -m 0755 $(BINS) $(DESTDIR)$(PREFIX)/bin/
+	install -m 0755 $(LIB_SO) $(DESTDIR)$(PREFIX)/lib/
+	sed 's|/usr/local/bin/|$(PREFIX)/bin/|' packaging/myrieye-agent.service \
+		>$(DESTDIR)$(UNIT_DIR)/myrieye-agent.service
+	chmod 0644 $(DESTDIR)$(UNIT_DIR)/myrieye-agent.service
+	install -m 0600 packaging/agent.env.example $(DESTDIR)/etc/myrieye/agent.env.example
+
+uninstall:
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/bin/,$(notdir $(BINS)))
+	rm -f $(DESTDIR)$(PREFIX)/lib/libmyrieye.so $(DESTDIR)$(UNIT_DIR)/myrieye-agent.service
+	rm -f $(DESTDIR)/etc/myrieye/agent.env.example
 
 clean:
 	rm -rf build
