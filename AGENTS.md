@@ -36,7 +36,7 @@
 ## Never
 - Push or force-push to `main`.
 - Commit `docs/superpowers/`, `*.env`, tokens, or personal notes.
-- Add a third-party dependency.
+- Add a third-party dependency, except OpenSSL for TLS 1.3.
 - Use HTTP, WebSocket, or any existing application protocol.
 
 ## Gotchas
