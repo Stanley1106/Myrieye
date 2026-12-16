@@ -98,3 +98,113 @@ bad:
     errno = EINVAL;
     return NULL;
 }
+
+static SSL_CTX *tls_context(const SSL_METHOD *method)
+{
+    SSL_CTX *ctx = SSL_CTX_new(method);
+    if (!ctx)
+        return NULL;
+    if (!SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) ||
+        !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)) {
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+    SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET | SSL_OP_NO_COMPRESSION);
+    SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+    SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    SSL_CTX_set_max_early_data(ctx, 0);
+    return ctx;
+}
+
+SSL_CTX *my_tls_server(const char *cert, const char *key)
+{
+    SSL_CTX *ctx = tls_context(TLS_server_method());
+    if (!ctx)
+        return NULL;
+    SSL_CTX_set_num_tickets(ctx, 0);
+    if (SSL_CTX_use_certificate_chain_file(ctx, cert) != 1 ||
+        SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_check_private_key(ctx) != 1) {
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
+SSL_CTX *my_tls_client(const char *ca)
+{
+    SSL_CTX *ctx = tls_context(TLS_client_method());
+    if (!ctx)
+        return NULL;
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    if (SSL_CTX_load_verify_locations(ctx, ca, NULL) != 1) {
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
+int my_tls_retry(SSL *ssl, int rc)
+{
+    switch (SSL_get_error(ssl, rc)) {
+    case SSL_ERROR_WANT_READ:
+        return POLLIN;
+    case SSL_ERROR_WANT_WRITE:
+        return POLLOUT;
+    default:
+        errno = EPROTO;
+        return -1;
+    }
+}
+
+int my_tls_wait(int fd, int events, uint64_t deadline)
+{
+    for (;;) {
+        uint64_t now = my_now_ms();
+        if (now >= deadline) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        struct pollfd p = {.fd = fd, .events = (short)events};
+        int n = poll(&p, 1, (int)(deadline - now));
+        if (n > 0)
+            return 0;
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (!n)
+            errno = ETIMEDOUT;
+        return -1;
+    }
+}
+
+SSL *my_tls_connect(SSL_CTX *ctx, int fd, const char *name, int timeout_ms)
+{
+    SSL *ssl = SSL_new(ctx);
+    unsigned char ip[16];
+    if (!ssl)
+        goto fail;
+    if (my_set_nonblock(fd) < 0 || SSL_set_fd(ssl, fd) != 1)
+        goto fail;
+    if (inet_pton(AF_INET, name, ip) == 1 || inet_pton(AF_INET6, name, ip) == 1) {
+        if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), name) != 1)
+            goto fail;
+    } else {
+        X509_VERIFY_PARAM_set_hostflags(SSL_get0_param(ssl), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+        if (SSL_set1_host(ssl, name) != 1 || SSL_set_tlsext_host_name(ssl, name) != 1)
+            goto fail;
+    }
+    uint64_t deadline = my_now_ms() + (uint64_t)timeout_ms;
+    for (;;) {
+        ERR_clear_error();
+        int rc = SSL_connect(ssl);
+        if (rc == 1 && SSL_get_verify_result(ssl) == X509_V_OK)
+            return ssl;
+        int ev = my_tls_retry(ssl, rc);
+        if (ev < 0 || my_tls_wait(fd, ev, deadline) < 0)
+            break;
+    }
+fail:
+    SSL_free(ssl);
+    errno = EACCES;
+    return NULL;
+}
