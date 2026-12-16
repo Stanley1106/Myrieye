@@ -291,7 +291,6 @@ int agent_run_real(const struct agent_config *c)
     }
     if (c->machine_id[0])
         memcpy(r.hello.machine_id, c->machine_id, sizeof r.hello.machine_id);
-    memcpy(r.hello.token, c->token, sizeof r.hello.token);
     snprintf(r.hello.version, sizeof r.hello.version, "0.1");
 
     pthread_condattr_t ca;

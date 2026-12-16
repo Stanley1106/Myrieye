@@ -7,9 +7,9 @@
 
 static void usage(FILE *f)
 {
-    fprintf(f, "usage: myrieye-agent [-H host] [-p port] [-t token] [--machine-id ID] [-v]\n"
+    fprintf(f, "usage: myrieye-agent [-H host] [-p port] [--machine-id ID] [-v]\n"
                "       myrieye-agent --sim N [--duration S] [--hb-ms M] [--sim-prefix P] ...\n"
-               "  token: -t or $MYRIEYE_TOKEN (required)\n");
+               "  MYRIEYE_KEYS and TLS credentials required; see docs/SECURITY.md\n");
 }
 
 static int parse_num(const char *s, long min, long max, long *out)
@@ -50,9 +50,7 @@ int agent_config_parse(struct agent_config *c, int argc, char **argv)
     c->port = AGENT_DEFAULT_PORT;
     strcpy(c->sim_prefix, "sim");
     c->level = MY_LOG_INFO;
-    const char *env = getenv("MYRIEYE_TOKEN");
-    if (env && env[0] && copy_opt(c->token, sizeof c->token, env, "token") < 0)
-        return -1;
+    c->keys_path = getenv("MYRIEYE_KEYS");
 
     optind = 1;
     int opt;
@@ -68,9 +66,8 @@ int agent_config_parse(struct agent_config *c, int argc, char **argv)
             c->port = (uint16_t)v;
             break;
         case 't':
-            if (copy_opt(c->token, sizeof c->token, optarg, "token") < 0)
-                return -1;
-            break;
+            fprintf(stderr, "shared token removed; configure MYRIEYE_KEYS\n");
+            return -1;
         case OPT_MID:
             if (copy_opt(c->machine_id, sizeof c->machine_id, optarg, "machine id") < 0)
                 return -1;
@@ -106,8 +103,8 @@ int agent_config_parse(struct agent_config *c, int argc, char **argv)
     }
     if (optind != argc)
         goto bad;
-    if (c->token[0] == '\0') {
-        fprintf(stderr, "myrieye-agent: a token is required (-t or $MYRIEYE_TOKEN)\n");
+    if (!c->keys_path || !*c->keys_path) {
+        fprintf(stderr, "MYRIEYE_KEYS is required\n");
         return -1;
     }
     return 0;

@@ -4,6 +4,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <poll.h>
+#include <openssl/err.h>
+
 #define READ_CHUNK 65536u
 
 void conn_init(struct conn *c, int fd, uint32_t id)
@@ -12,12 +15,17 @@ void conn_init(struct conn *c, int fd, uint32_t id)
     c->id = id;
     c->user = NULL;
     c->closing = 0;
+    c->tls = NULL;
+    c->tls_ready = c->handshake_wait = c->read_wait = c->write_wait = 0;
+    c->write_retry = 0;
     my_buf_init(&c->rx, CONN_RX_MAX);
     my_buf_init(&c->tx, CONN_TX_MAX);
 }
 
 void conn_free(struct conn *c)
 {
+    SSL_free(c->tls);
+    c->tls = NULL;
     if (c->fd >= 0)
         close(c->fd);
     c->fd = -1;
@@ -59,7 +67,22 @@ int conn_on_readable(struct conn *c, conn_frame_fn on_frame, void *ctx, int *why
             *why = MY_PARSE_TOO_LARGE;
             return -1;
         }
-        ssize_t n = read(c->fd, p, want);
+        ssize_t n;
+        if (c->tls) {
+            ERR_clear_error();
+            n = SSL_read(c->tls, p, (int)want);
+            c->read_wait = 0;
+            if (n <= 0) {
+                int ev = my_tls_retry(c->tls, (int)n);
+                if (ev > 0) {
+                    c->read_wait = ev;
+                    return 0;
+                }
+                *why = -1;
+                return -1;
+            }
+        } else
+            n = read(c->fd, p, want);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
@@ -88,7 +111,28 @@ int conn_queue(struct conn *c, uint16_t op, uint32_t req_id, const struct my_buf
 int conn_flush(struct conn *c)
 {
     while (c->tx.len) {
-        ssize_t n = send(c->fd, my_buf_ptr(&c->tx), c->tx.len, MSG_NOSIGNAL);
+        ssize_t n;
+        if (c->tls) {
+            if (!c->tls_ready)
+                return -1;
+            size_t len = c->write_retry ? c->write_retry : c->tx.len;
+            if (len > READ_CHUNK)
+                len = READ_CHUNK;
+            ERR_clear_error();
+            n = SSL_write(c->tls, my_buf_ptr(&c->tx), (int)len);
+            c->write_wait = 0;
+            if (n <= 0) {
+                int ev = my_tls_retry(c->tls, (int)n);
+                if (ev > 0) {
+                    c->write_wait = ev;
+                    c->write_retry = len;
+                    return 0;
+                }
+                return -1;
+            }
+            c->write_retry = 0;
+        } else
+            n = send(c->fd, my_buf_ptr(&c->tx), c->tx.len, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR)
                 continue;

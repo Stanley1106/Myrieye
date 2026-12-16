@@ -11,7 +11,9 @@
 /* One authenticated connection to the server. Sends are serialized by wlock. */
 struct session {
     int fd;
-    pthread_mutex_t wlock;
+    pthread_mutex_t wlock, tls_lock;
+    SSL *tls;
+    int read_ms, write_ms;
     uint32_t host_id, hb_interval_ms;
     struct my_buf rx;
 };
@@ -22,8 +24,9 @@ struct session {
 int session_open(struct session *s, const struct agent_config *c, const struct my_hello *h,
                  int io_timeout_ms);
 int session_send(struct session *s, uint16_t op, uint32_t req_id, const struct my_buf *body);
-/* 1 = frame, 0 = server closed, -1 = error or timeout; see my_recv_frame. */
+/* 1 = frame, -1 = TLS close, error or timeout. */
 int session_recv(struct session *s, struct my_hdr *h, const uint8_t **body);
+int session_pending(struct session *s);
 void session_close(struct session *s);
 
 #endif

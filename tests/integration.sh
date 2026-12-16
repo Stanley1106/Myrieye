@@ -46,7 +46,7 @@ case_bad_token_rejected()
 case_silent_peer_closed()
 {
     start_server -w 2 || return
-    peer_open
+    raw_peer_open
     peer_read 7
     peer_close
     assert_eq "$PEER_EOF" 1 "silent peer closed within 7 s"
@@ -62,13 +62,14 @@ case_close_during_event_batch()
     local i pids=()
     for i in $(seq 50); do
         (
-            exec 3<>"/dev/tcp/127.0.0.1/$PORT" || exit 0
+            peer_open || exit 0
             # HELLO header announcing a 512-byte body; the body never completes in time
             printf '\x4d\x59\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x02\x00\x00\x00\x00\x00' >&3
             for _ in $(seq 700); do
                 printf x >&3 2>/dev/null || exit 0
                 sleep 0.01
             done
+            peer_close
         ) &
         pids+=($!)
     done
@@ -208,7 +209,7 @@ case_ctl_disconnect_while_waiting()
 case_sim_100_agents()
 {
     start_server -w 4 -i 1000 || return
-    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 100 --duration 5 \
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" --sim 100 --duration 5 \
         --hb-ms 500 >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
     local sim=$! i online=0
     for i in $(seq 30); do
@@ -246,7 +247,7 @@ wait_online()
 case_exec_all_large_no_ipc_stall()
 {
     start_server -w 1 -i 2000 || return
-    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 600 --duration 60 \
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" --sim 600 --duration 60 \
         >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
     AGENT_PIDS="$AGENT_PIDS $!"
     wait_online 600 20 || fail "sim agents online: $(online_count)"
@@ -266,7 +267,7 @@ case_exec_all_large_no_ipc_stall()
 case_worker_respawn()
 {
     start_server -w 4 -i 500 || return
-    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 20 --duration 30 \
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" --sim 20 --duration 30 \
         --hb-ms 300 >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
     local sim=$!
     AGENT_PIDS="$AGENT_PIDS $sim"
@@ -307,7 +308,7 @@ case_duplicate_machine_takeover()
     start_agent it-dup
     wait_log "$TMP/server.log" 'HELLO machine_id=it-dup' 3 || fail "first it-dup did not register"
     local first=$AGENT_PID
-    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --machine-id it-dup \
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" --machine-id it-dup \
         2>>"$TMP/agent-it-dup-2.log" &
     AGENT_PIDS="$AGENT_PIDS $!"
     wait_log "$TMP/agent-it-dup.log" 'reconnecting' 5 || fail "older agent was not taken over"
@@ -336,7 +337,7 @@ case_restart_after_sigkill()
 case_refuses_second_server()
 {
     start_server -w 2 || return
-    timeout 3 "$BIN/myrieyed" -p "$((PORT + 1))" -n "$SHM" -s "$SOCK" -a "$AUDIT" -t "$TOKEN" \
+    timeout 3 "$BIN/myrieyed" -p "$((PORT + 1))" -n "$SHM" -s "$SOCK" -a "$AUDIT" \
         2>>"$TMP/server2.log"
     assert_eq "$?" 1 "second server exit code"
     ctl hosts >/dev/null || fail "first server broken by the second"
@@ -370,7 +371,7 @@ case_sigint_process_group()
 case_double_sigint()
 {
     start_server -w 4 -i 500 || return
-    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --sim 50 --duration 30 \
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" --sim 50 --duration 30 \
         --hb-ms 200 >/dev/null 2>>"$TMP/agent-sim.log" &
     AGENT_PIDS="$AGENT_PIDS $!"
     wait_online 50 5 || fail "sim agents did not come online"
