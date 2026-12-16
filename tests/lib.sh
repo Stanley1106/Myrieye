@@ -5,7 +5,7 @@ MKFRAME=$BUILD/tests/mkframe
 PORT=$((20000 + $$ % 20000))
 SHM=/myrieye-it-$$
 TMP=$(mktemp -d /tmp/myrieye-it.XXXXXX)
-python3 tools/provision.py "$TMP/pki" --host it-a --host it-b --host it-dup --host it-peer --sim 600 >/dev/null || exit 1
+python3 tools/provision.py "$TMP/pki" --host it-a --host it-b --host it-dup --host it-peer --host it-upload --host it-cli-upload --sim 600 >/dev/null || exit 1
 export MYRIEYE_CERT=$TMP/pki/server.pem MYRIEYE_KEY=$TMP/pki/server.key
 export MYRIEYE_CA=$TMP/pki/ca.pem MYRIEYE_KEYS=$TMP/pki/hosts.tsv
 TOKEN=$(awk -F '\t' '$1 == "it-peer" {print $2}' "$MYRIEYE_KEYS")
