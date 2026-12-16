@@ -4,6 +4,8 @@
 - Myrieye is a multi-process endpoint management server with a custom binary protocol, written in C11 as a course final project.
 - Three binaries: the server (master plus workers), the agent (runs on managed endpoints), and the CLI client. All link against `libmyrieye.so`.
 - Architecture: `docs/ARCHITECTURE.md`. Wire protocol: `docs/PROTOCOL.md`.
+- File uploads: `server/file_handlers.[ch]` routes requests; `agent/file.[ch]` receives
+  chunks. `tests/upload_peer.c` is built by `make integration` for the upload protocol case.
 
 ## Commands
 - Build: `make`

@@ -12,6 +12,7 @@
 
 #include "backoff.h"
 #include "exec.h"
+#include "file.h"
 #include "myrieye/clock.h"
 #include "myrieye/dispatch.h"
 #include "myrieye/log.h"
@@ -35,6 +36,9 @@ struct real {
     int alive;         /* cur is usable */
     uint32_t sess_gen; /* bumped for every session; results go only to their own session */
     struct job *jobs_head, *jobs_tail; /* FIFO, guarded by mu, signalled on cv */
+    struct file_upload *upload;        /* receive thread only; cleared at session end */
+    uint32_t upload_id;
+    uint64_t upload_deadline_ms;
     sigset_t sigs;
 };
 
@@ -81,7 +85,59 @@ static int rx_exec(void *ctx, const struct my_hdr *h, const uint8_t *body)
     return 0;
 }
 
+static int rx_upload(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    struct real *r = ctx;
+    struct my_file_upload v;
+    if (my_dec_file_upload(body, h->body_len, &v) < 0) {
+        errno = EPROTO;
+        return -1;
+    }
+    struct my_file_result result = {r->cur->host_id, v.transfer_id, 0};
+    int rc = -1;
+    if (v.host_id != r->cur->host_id || !v.transfer_id) {
+        result.code = MY_ERR_BAD_REQUEST;
+    } else if (v.action == MY_FILE_BEGIN) {
+        if (r->upload) {
+            result.code = MY_ERR_FULL;
+        } else {
+            rc = file_upload_begin(&r->upload, v.path, v.size, v.crc32);
+            if (rc == 0)
+                r->upload_id = v.transfer_id;
+        }
+    } else if (!r->upload || r->upload_id != v.transfer_id) {
+        result.code = MY_ERR_BAD_REQUEST;
+    } else {
+        if (v.action == MY_FILE_CHUNK)
+            rc = file_upload_write(r->upload, v.offset, v.data, v.data_len, v.crc32);
+        else if (v.action == MY_FILE_FINISH)
+            rc = file_upload_finish(r->upload);
+        else
+            rc = 0; /* CANCEL */
+        int saved_errno = errno;
+        if (rc < 0 || v.action == MY_FILE_FINISH || v.action == MY_FILE_CANCEL) {
+            file_upload_free(r->upload);
+            r->upload = NULL;
+            r->upload_id = 0;
+        }
+        errno = saved_errno;
+    }
+    if (rc < 0 && !result.code)
+        result.code = errno == EINVAL || errno == EBADMSG || errno == EFBIG ? MY_ERR_BAD_REQUEST
+                                                                            : MY_ERR_INTERNAL;
+    if (r->upload && rc == 0)
+        r->upload_deadline_ms = my_now_ms() + 30000;
+    struct my_buf b;
+    my_buf_init(&b, 32);
+    rc = my_enc_file_result(&b, &result);
+    if (rc == 0)
+        rc = session_send(r->cur, MY_OP_FILE_UPLOAD_RESULT, h->req_id, &b);
+    my_buf_free(&b);
+    return rc;
+}
+
 static const struct my_handler agent_rx[] = {
+    {MY_OP_FILE_UPLOAD, rx_upload},
     {MY_OP_HEARTBEAT_ACK, rx_heartbeat_ack},
     {MY_OP_ERROR, rx_error},
     {MY_OP_EXEC, rx_exec},
@@ -262,6 +318,11 @@ static void run_session(struct real *r, struct session *s)
             pthread_mutex_unlock(&r->mu);
             break;
         }
+        if (r->upload && my_now_ms() >= r->upload_deadline_ms) {
+            file_upload_free(r->upload);
+            r->upload = NULL;
+            r->upload_id = 0;
+        }
         const struct my_handler *hd =
             my_handler_find(agent_rx, sizeof agent_rx / sizeof *agent_rx, h.opcode);
         if (!hd)
@@ -274,6 +335,9 @@ static void run_session(struct real *r, struct session *s)
     pthread_mutex_unlock(&r->mu);
     pthread_join(hb, NULL);
 out:
+    file_upload_free(r->upload);
+    r->upload = NULL;
+    r->upload_id = 0;
     pthread_mutex_lock(&r->mu);
     r->cur = NULL;
     r->alive = 0;

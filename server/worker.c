@@ -295,6 +295,35 @@ static void route_exec(struct worker *w, const struct my_hdr *h, const uint8_t *
         close_conn(w, wc);
 }
 
+static void route_upload(struct worker *w, const struct my_hdr *h, const uint8_t *body)
+{
+    struct my_rd r;
+    my_rd_init(&r, body, h->body_len);
+    uint32_t gen = my_rd_u32(&r);
+    struct my_file_upload v;
+    if (!my_rd_ok(&r) || my_dec_file_upload(body + 4, h->body_len - 4, &v) < 0)
+        return;
+    struct wconn *wc = find_host(w, v.host_id, gen);
+    struct my_buf b;
+    my_buf_init(&b, 37000);
+    int rc = -1;
+    if (wc && my_enc_file_upload(&b, &v) == 0)
+        rc = wconn_reply(wc, MY_OP_FILE_UPLOAD, h->req_id, &b);
+    if (rc == 0 && conn_flush(&wc->c) >= 0) {
+        set_events(w, wc);
+    } else {
+        if (wc)
+            close_conn(w, wc);
+        my_buf_clear(&b);
+        struct my_wr wr = {&b, 0};
+        my_wr_u32(&wr, gen);
+        struct my_file_result result = {v.host_id, v.transfer_id, MY_ERR_DISCONNECTED};
+        if (!wr.err && my_enc_file_result(&b, &result) == 0)
+            ipc_send(w->ipc_fd, MY_OP_ROUTE_UPLOAD_RESULT, h->req_id, &b);
+    }
+    my_buf_free(&b);
+}
+
 static void on_ipc(struct worker *w)
 {
     struct my_buf scratch;
@@ -312,6 +341,8 @@ static void on_ipc(struct worker *w)
     } else if (h.opcode == MY_OP_SHUTDOWN) {
         MY_DEBUG("shutdown requested by master");
         w->stopping = 1;
+    } else if (h.opcode == MY_OP_ROUTE_UPLOAD) {
+        route_upload(w, &h, body);
     } else if (h.opcode == MY_OP_ROUTE_EXEC) {
         route_exec(w, &h, body);
     } else {

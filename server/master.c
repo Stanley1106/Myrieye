@@ -181,6 +181,8 @@ static void on_worker_msg(struct master *m, struct wslot *s)
             router_host_up(&m->rt, host_id, gen);
         else
             router_host_down(&m->rt, host_id, gen);
+    } else if (h.opcode == MY_OP_ROUTE_UPLOAD_RESULT) {
+        file_upload_result(m->cs, (int)(s - m->workers), &h, body);
     } else if (h.opcode == MY_OP_ROUTE_EXEC_RESULT) {
         router_exec_result(&m->rt, body, h.body_len);
     } else {
@@ -201,6 +203,7 @@ static void on_event(struct master *m, void *ptr, uint32_t events)
         uint64_t ticks;
         if (read(m->timerfd, &ticks, sizeof ticks) > 0) {
             tt_tick(m->tt, my_now_ms());
+            console_upload_tick(m->cs, my_now_ms());
             respawn_due(m);
         }
     } else if (ptr == &tag_console) {

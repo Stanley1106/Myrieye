@@ -70,6 +70,7 @@ static void drop_waiters(struct console *cs, struct cclient *cl)
 
 static void close_client(struct console *cs, struct cclient *cl)
 {
+    file_upload_disconnect(cl);
     drop_waiters(cs, cl);
     epoll_ctl(cs->epfd, EPOLL_CTL_DEL, cl->c.fd, NULL);
     if (cl->prev)
@@ -473,7 +474,33 @@ static int on_task(void *ctx, const struct my_hdr *h, const uint8_t *body)
 }
 
 const struct my_handler console_handlers[] = {
-    {MY_OP_CTL_HOSTS, on_hosts}, {MY_OP_CTL_EXEC, on_exec}, {MY_OP_CTL_STATS, on_stats},
-    {MY_OP_CTL_TASKS, on_tasks}, {MY_OP_CTL_TASK, on_task},
+    {MY_OP_FILE_UPLOAD, file_on_upload}, {MY_OP_CTL_HOSTS, on_hosts}, {MY_OP_CTL_EXEC, on_exec},
+    {MY_OP_CTL_STATS, on_stats},         {MY_OP_CTL_TASKS, on_tasks}, {MY_OP_CTL_TASK, on_task},
 };
 const size_t console_handlers_len = sizeof console_handlers / sizeof console_handlers[0];
+
+struct router *console_router(struct console *cs)
+{
+    return cs->rt;
+}
+
+struct cclient *console_client(struct console *cs, uint32_t id)
+{
+    for (struct cclient *cl = cs->clients; cl; cl = cl->next)
+        if (cl->c.id == id)
+            return cl;
+    return NULL;
+}
+
+void console_wake(struct cclient *cl)
+{
+    kick_client(cl->cs, cl);
+}
+
+void console_upload_tick(struct console *cs, uint64_t now)
+{
+    for (struct cclient *cl = cs->clients, *next; cl; cl = next) {
+        next = cl->next;
+        file_upload_tick(cl, now);
+    }
+}
