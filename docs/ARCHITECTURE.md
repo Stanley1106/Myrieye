@@ -12,7 +12,7 @@ CLI. Wire formats are in [PROTOCOL.md](PROTOCOL.md).
  (operator, local)     │          supervisor, audit log)        │
                        │   │ socketpair SEQPACKET ×N            │
                        │   ▼                                    │
- myrieye-agent ─TCP───▶│ worker 0..N-1 (epoll, agent conns)     │
+ myrieye-agent ─TLS───▶│ worker 0..N-1 (epoll, agent conns)     │
  (real or --sim N)     │        ▲                               │
                        │        └── shm: host registry + stats ─┘
                        └────────────────────────────────────────┘
@@ -41,7 +41,7 @@ CLI. Wire formats are in [PROTOCOL.md](PROTOCOL.md).
 | Robust process-shared mutex in that segment | master and every worker | guards the registry; a process that dies holding it is detected (`EOWNERDEAD`) and the lock is recovered |
 | `socketpair(AF_UNIX, SOCK_SEQPACKET)`, one per worker (`server/ipc.c`) | master and one worker | ROUTE_EXEC, ROUTE_EXEC_RESULT, ROUTE_HOST_UP / DOWN, SHUTDOWN: one frame per message. The master never blocks on it: frames wait in a per-worker queue flushed on EPOLLOUT |
 | Unix domain socket, mode 0600 | ctl and master | operator requests; only the owning user can connect |
-| TCP | agent and worker | HELLO, HEARTBEAT, EXEC, EXEC_RESULT |
+| TLS 1.3 / TCP | agent and worker | HELLO, HEARTBEAT, EXEC, EXEC_RESULT |
 
 `host_id` encodes its registry slot, so a heartbeat finds its host in O(1). Each HELLO bumps
 the slot's **generation**. A worker's 1 s sweep closes any connection whose generation no
@@ -111,7 +111,7 @@ TSV: time, task id, machine id, hostname, state, exit code, duration, command.
 | IPC for state sync | Shared-memory registry + robust mutex + atomics; SEQPACKET master↔worker; Unix socket for ctl |
 | Custom protocol with header + body | 20-byte header, [PROTOCOL.md](PROTOCOL.md) |
 | Library shared by client and server | `libmyrieye.so` |
-| Security (≥1) | CRC32 on every frame; agent token handshake; console limited by socket mode 0600 |
+| Security (≥1) | TLS 1.3, per-host keys, verified server certificate, CRC32 framing; console socket mode 0600 |
 | Reliability (≥1) | Heartbeat, reconnect, graceful shutdown, timeouts, worker respawn |
 | GitHub + Makefile | top-level `Makefile`, CI in `.github/workflows/ci.yml` |
 
@@ -124,13 +124,16 @@ files.
 |---|---|---|---|
 | File transfer | push / pull files, chunked, per-chunk and whole-file checksum | `0x0300` | — |
 | Auto-update | server pushes a new agent binary; verify, replace, restart | `0x0400` | file transfer |
-| Security hardening | payload encryption (header flag bit 0), per-host tokens, agent verifies the server | `0x0500` | — |
+| Security hardening | TLS transport encryption, per-host keys, agent verifies server certificate | `0x0500` | — |
 | Groups and alerts | host tags, exec by group, disk and offline alerts | `0x0600` | — |
 
-Known limits of the base, and why security hardening should land first: one shared agent
-token, so a token holder can claim any machine id; the agent does not verify the server
-while it runs commands as root; payloads are not encrypted. Two agents started with the same
-machine id take the slot from each other on every reconnect.
+Security is now integrated at the transport and HELLO authentication layers. The original
+20-byte frame, opcodes, task state, shared-memory layout and IPC remain unchanged. Two
+agents with the same valid machine ID and credential still take over the same slot, as in
+the base design. A stolen host credential can impersonate that host; it must be revoked
+and rotated. The operator console remains local and relies on OS permissions; there is no
+new remote operator access or role-based authorization. The root agent must only be used
+on authorized machines. See [SECURITY.md](SECURITY.md).
 
 ## Adding a handler
 

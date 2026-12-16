@@ -10,6 +10,7 @@
 - All unit tests: `make test`
 - One unit test: `make test T=test_proto`
 - Unit tests with sanitizers: `make SAN=1 test`
+- Security integration tests: `make security-test` (OpenSSL and Python 3 required)
 - Integration tests: `make integration`
 - One integration case: `tests/integration.sh <case>`
 - Format: `make format`
@@ -35,8 +36,8 @@
 
 ## Never
 - Push or force-push to `main`.
-- Commit `docs/superpowers/`, `*.env`, tokens, or personal notes.
-- Add a third-party dependency, except OpenSSL for TLS 1.3.
+- Commit `docs/superpowers/`, `*.env`, tokens, TLS private keys, host credential files, packet captures, or personal notes.
+- Add a third-party dependency, except the OpenSSL dependency introduced for standard TLS 1.3 cryptography in this security integration. Do not add a custom cryptographic protocol.
 - Use HTTP, WebSocket, or any existing application protocol.
 
 ## Gotchas

@@ -2,7 +2,7 @@
 
 Every message between agent and server, ctl and master, and master and worker is one
 **frame**: a fixed 20-byte header followed by a body. The same codec
-(`include/myrieye/proto.h`) is used on all three links. HTTP and WebSocket are not used.
+(`include/myrieye/proto.h`) is used on all three links. HTTP and WebSocket are not used. On the external agent↔worker link, the entire frame is carried inside mandatory TLS 1.3 records. The local Unix socket and SEQPACKET links retain their original framing. See [SECURITY.md](SECURITY.md).
 
 ## Header
 
@@ -12,7 +12,7 @@ All integers are big-endian.
 |---|---|---|---|
 | 0 | 2 | magic | `0x4D59` ("MY") |
 | 2 | 1 | version | `1` |
-| 3 | 1 | flags | bit 0 `ENCRYPTED` (reserved for the security module), other bits 0 |
+| 3 | 1 | flags | bit 0 reserved; TLS protects the entire frame and the sender sets flags to 0 |
 | 4 | 2 | opcode | see the table below; bit 15 set = response |
 | 6 | 2 | reserved | must be 0 |
 | 8 | 4 | req_id | chosen by the requester, echoed in the response |
@@ -20,6 +20,8 @@ All integers are big-endian.
 | 16 | 4 | crc32 | see below |
 
 ### Integrity check
+
+CRC32 remains a framing/error check, not a cryptographic authentication mechanism. TLS provides the cryptographic integrity check on the external link.
 
 `crc32` is IEEE CRC-32 (the zlib polynomial, check value `0xCBF43926` for `"123456789"`)
 over the 20 header bytes **with the crc32 field set to zero**, followed by the body.
@@ -69,7 +71,7 @@ Records used by several messages:
 `MY_OPCODES` in `include/myrieye/proto.h` is the single source of truth: names, values and
 the maximum body size of each opcode come from that one table.
 
-### Agent ↔ worker (TCP)
+### Agent ↔ worker (TLS 1.3 over TCP)
 
 | Opcode | Name | Max body | Body |
 |---|---|---|---|
@@ -80,8 +82,7 @@ the maximum body size of each opcode come from that one table.
 | `0x0003` | EXEC | 4200 | exec (server → agent; `req_id` = task id) |
 | `0x8003` | EXEC_RESULT | 65600 | exec_result (agent → server) |
 
-HELLO must be the first frame; anything else first is answered with `ERROR PROTOCOL` and a
-close. A wrong token gets `ERROR AUTH` and a close. A peer that sends no HELLO within 5 s is
+TLS must complete before any application frame. The agent verifies the server certificate and DNS/IP name before sending HELLO. HELLO must be the first frame; anything else first is answered with `ERROR PROTOCOL` and a close. The original token field now carries the 48-character per-host key from the registry; the key must match machine_id. Wrong, unknown, or mismatched credentials get `ERROR AUTH` and a close. A peer that sends no HELLO within 5 s is
 closed. After HELLO_ACK the agent sends HEARTBEAT every `hb_interval_ms`; a connection
 silent for 3 intervals is closed and the host goes offline.
 
@@ -127,7 +128,7 @@ One frame per message; the socket keeps message boundaries.
 |---|---|---|
 | 1 | PROTOCOL | malformed frame or body, or a frame before HELLO |
 | 2 | UNSUPPORTED | opcode not handled on this link |
-| 3 | AUTH | wrong agent token |
+| 3 | AUTH | wrong or unregistered agent key |
 | 4 | FULL | host table or task queue full |
 | 5 | NO_HOST | unknown host id, or no host online for `--all` |
 | 6 | TIMEOUT | task passed its deadline |
@@ -143,7 +144,7 @@ One frame per message; the socket keeps message boundaries.
 |---|---|
 | `0x0300`–`0x03FF` | File transfer |
 | `0x0400`–`0x04FF` | Auto-update |
-| `0x0500`–`0x05FF` | Security hardening (also owns header flag bit 0) |
+| `0x0500`–`0x05FF` | Security hardening (TLS transport requires no new opcode) |
 | `0x0600`–`0x06FF` | Groups and alerts |
 
 ## Adding an opcode

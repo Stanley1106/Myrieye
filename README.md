@@ -1,18 +1,19 @@
 # Myrieye
 
-Myrieye is an endpoint management center built as a course final project. A multi-process server manages many endpoint agents over a custom binary protocol on top of TCP, written in C11 with no third-party dependencies.
+Myrieye is an endpoint management center built as a course final project. A multi-process server manages many endpoint agents over a custom binary protocol over TLS 1.3 on TCP, written in C11 using OpenSSL for authenticated encryption.
 
 - `myrieyed`: the server. A master process and preforked workers, sharing host state through POSIX shared memory.
 - `myrieye-agent`: runs on each managed machine. It reports status and runs repair commands. `--sim N` simulates N machines for stress tests.
 - `myrieye-ctl`: the operator CLI on the server machine.
 
-How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Wire format: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Wire format: [docs/PROTOCOL.md](docs/PROTOCOL.md). Security setup: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Build
 
-Linux (tested on Ubuntu 22.04, gcc 11, GNU make):
+Linux (original target Ubuntu 22.04; the secure version requires OpenSSL 1.1.1 or later and Python 3 for provisioning and security tests):
 
 ```bash
+sudo apt install build-essential libssl-dev openssl python3
 make
 ```
 
@@ -24,6 +25,7 @@ Binaries land in `build/bin/`, the shared library in `build/lib/libmyrieye.so`.
 make test                # unit tests
 make SAN=1 test          # unit tests with AddressSanitizer and UBSan
 make integration         # starts real servers and agents
+make security-test       # live TLS/authentication/tamper tests
 make format-check        # needs clang-format 14
 ```
 
@@ -31,17 +33,22 @@ One case: `make test T=test_proto`, `tests/integration.sh exec_single`.
 
 ## Run a demo
 
-Start the server (4 workers, port 9500, console socket `/tmp/myrieye-<uid>.sock`):
+Generate lab-only credentials once, from the project root. The default demo binds only to localhost. See [SECURITY.md](docs/SECURITY.md) for separate host deployment and key rotation.
 
 ```bash
-MYRIEYE_TOKEN=demo build/bin/myrieyed
+python3 tools/provision.py pki --host demo-host --sim 100
+MYRIEYE_CERT="$PWD/pki/server.pem" MYRIEYE_KEY="$PWD/pki/server.key" \
+MYRIEYE_KEYS="$PWD/pki/hosts.tsv" build/bin/myrieyed -b 127.0.0.1
 ```
 
 In a second terminal, simulate 100 machines for 30 seconds:
 
 ```bash
-build/bin/myrieye-agent -t demo --sim 100 --duration 30
+MYRIEYE_CA="$PWD/pki/ca.pem" MYRIEYE_KEYS="$PWD/pki/sim.tsv" \
+  build/bin/myrieye-agent --sim 100 --duration 30
 ```
+
+Example output format (historical example, not a TLS performance measurement):
 
 ```
 simulating 100 agents against 127.0.0.1:9500
@@ -58,7 +65,9 @@ rtt p50=0.16ms p95=0.19ms p99=0.26ms max=1.02ms
 In a third terminal, run a real agent and use the CLI:
 
 ```bash
-build/bin/myrieye-agent -t demo
+MYRIEYE_CA="$PWD/pki/ca.pem" \
+MYRIEYE_KEYS="$PWD/pki/agents/64656d6f2d686f7374.tsv" \
+  build/bin/myrieye-agent --machine-id demo-host
 build/bin/myrieye-ctl hosts
 build/bin/myrieye-ctl stats
 build/bin/myrieye-ctl exec 101 uptime -p
@@ -95,7 +104,9 @@ Server options: `myrieyed -h`. Agent options: `myrieye-agent -h`.
 ```bash
 sudo make install                        # /usr/local/bin, /usr/local/lib, systemd unit
 sudo cp /etc/myrieye/agent.env.example /etc/myrieye/agent.env
-sudo chmod 600 /etc/myrieye/agent.env    # then set MYRIEYE_SERVER and MYRIEYE_TOKEN
+sudo chmod 600 /etc/myrieye/agent.env    # set server address, CA and this host's key file
+# Install only ca.pem and this endpoint's own key file, owned by root, mode 0600.
+# Register the /etc/machine-id value on the server before starting the service.
 sudo systemctl daemon-reload
 sudo systemctl enable --now myrieye-agent
 ```
