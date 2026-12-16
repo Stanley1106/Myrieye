@@ -11,3 +11,13 @@ core.*
 vgcore.*
 .vscode/
 .idea/
+
+# Security provisioning output and sensitive evidence
+pki/
+pki-*/
+*.key
+*.pem
+*.pcap
+*.pcapng
+hosts.tsv
+sim.tsv
