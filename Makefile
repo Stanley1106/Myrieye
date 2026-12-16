@@ -88,7 +88,7 @@ $(BUILD)/tests/%.o: tests/%.c
 test: $(RUN_BIN)
 	@set -e; for t in $(RUN_BIN); do echo "== $$t"; $$t || exit 1; done
 
-integration: all $(BUILD)/tests/mkframe
+integration: all $(BUILD)/tests/mkframe $(BUILD)/tests/upload_peer
 	BUILD=$(BUILD) tests/integration.sh $(CASES)
 
 # Other clang-format versions format differently, so only 14 is accepted.

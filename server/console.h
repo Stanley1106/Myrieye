@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "conn.h"
+#include "file_handlers.h"
 #include "myrieye/dispatch.h"
 #include "registry.h"
 #include "router.h"
@@ -19,9 +20,15 @@ struct cclient {
     struct conn c;
     struct console *cs;
     uint32_t events;
+    struct file_route upload;
     int reply_ready; /* a waiter finished; flushed after the waiter list walk */
     struct cclient *prev, *next;
 };
+
+struct router *console_router(struct console *cs);
+struct cclient *console_client(struct console *cs, uint32_t id);
+void console_wake(struct cclient *cl);
+void console_upload_tick(struct console *cs, uint64_t now);
 
 struct console *console_new(struct router *rt, int epfd);
 void console_free(struct console *cs); /* closes every client */

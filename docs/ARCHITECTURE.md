@@ -148,3 +148,18 @@ on authorized machines. See [SECURITY.md](SECURITY.md).
 3. Put it in its own file (for example `server/file_handlers.c`) and add one line to the
    table. Return -1 only to close the connection.
 4. Add a unit test for the body codec and an integration case in `tests/integration.sh`.
+
+## File-upload flow
+
+`server/file_handlers.c` routes FILE_UPLOAD operations from a ctl connection via
+master/worker IPC to the authenticated agent. `agent/agent.c` adapts these messages
+to the receiver in `agent/file.c`. BEGIN creates a temporary file beside the
+destination; CHUNK validates sequential offsets and CRC32; FINISH validates the
+complete file and atomically renames it. CANCEL and disconnect cleanup remove
+unfinished files. Existing destination contents survive failed transfers.
+
+The master tracks one pending operation per ctl client, with generation-checked
+routing, unique internal request IDs, and a 30-second timeout. Each agent session
+allows one active upload. These states are process-local; the shared-memory layout
+is unchanged. `tests/upload_peer.c` drives the protocol for the `file_upload`
+integration case until a user-facing CLI command is added.

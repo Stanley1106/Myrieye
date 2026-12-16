@@ -408,6 +408,24 @@ case_install_tree()
     [ -z "$(find "$root" -type f)" ] || fail "left after uninstall: $(find "$root" -type f)"
 }
 
+case_file_upload()
+{
+    start_server -w 2 -i 500 || return
+    start_agent it-upload
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-upload' 3 || fail "agent did not register"
+    "$BUILD/tests/upload_peer" "$SOCK" "$TMP" || fail "upload peer failed"
+    local i
+    for i in $(seq 30); do
+        compgen -G "$TMP/.myrieye-*" >/dev/null || break
+        sleep 0.1
+    done
+    compgen -G "$TMP/.myrieye-*" >/dev/null && fail "temporary upload file leaked"
+    [ -f "$TMP/empty" ] && [ ! -s "$TMP/empty" ] || fail "empty upload missing"
+    [ ! -e "$TMP/cancelled" ] || fail "cancelled destination published"
+    [ ! -e "$TMP/disconnected" ] || fail "disconnected destination published"
+    stop_server
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do
