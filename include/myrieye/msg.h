@@ -105,11 +105,32 @@ struct my_page_req {
     uint32_t filter_host_id; /* 0 = all */
 };
 
+/* File transfer: one sequential upload per ctl connection and agent session. */
+#define MY_FILE_PATH_MAX 4096
+#define MY_FILE_CHUNK_MAX 32768
+
+enum my_file_action { MY_FILE_BEGIN = 1, MY_FILE_CHUNK, MY_FILE_FINISH, MY_FILE_CANCEL };
+struct my_file_upload {
+    uint32_t host_id, transfer_id;
+    uint8_t action;
+    uint64_t size, offset;
+    uint32_t crc32;
+    char path[MY_FILE_PATH_MAX];
+    const uint8_t *data; /* borrowed */
+    uint32_t data_len;
+};
+struct my_file_result {
+    uint32_t host_id, transfer_id;
+    uint16_t code; /* 0 on success, otherwise enum my_err */
+};
+
 /* my_enc_* append to body: 0 / -1 (errno). my_dec_*: 0 / -1 (errno EPROTO).
  * Decoded borrowed pointers (out) point into the input bytes. */
 #define MY_MSG_DECL(name, type)                                                                    \
     int my_enc_##name(struct my_buf *body, const type *v);                                         \
     int my_dec_##name(const uint8_t *p, size_t n, type *v);
+MY_MSG_DECL(file_upload, struct my_file_upload)
+MY_MSG_DECL(file_result, struct my_file_result)
 MY_MSG_DECL(hello, struct my_hello)
 MY_MSG_DECL(hello_ack, struct my_hello_ack)
 MY_MSG_DECL(metrics, struct my_metrics)
