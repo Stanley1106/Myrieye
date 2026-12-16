@@ -426,6 +426,50 @@ case_file_upload()
     stop_server
 }
 
+case_cli_upload()
+{
+    start_server -w 2 -i 500 || return
+    start_agent it-cli-upload
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-cli-upload' 3 || fail "agent did not register"
+    local src="$TMP/local binary" dst="$TMP/remote binary" i
+    head -c 65553 /dev/urandom > "$src"
+    ctl upload 1 "$src" "$dst" > "$TMP/upload.out" || fail "CLI upload failed"
+    cmp -s "$src" "$dst" || fail "uploaded contents differ"
+    grep -q 'Uploaded 65553 bytes' "$TMP/upload.out" || fail "missing upload summary"
+    # Replace an existing file, then replace it with an empty file.
+    printf 'replacement\000bytes' > "$src"
+    ctl upload 1 "$src" "$dst" >/dev/null || fail "overwrite failed"
+    cmp -s "$src" "$dst" || fail "replacement contents differ"
+    : > "$src"
+    ctl upload 1 "$src" "$dst" >/dev/null || fail "empty upload failed"
+    [ -f "$dst" ] && [ ! -s "$dst" ] || fail "empty destination incorrect"
+
+    ctl upload 0 "$src" "$dst" >/dev/null 2>&1
+    assert_eq "$?" 1 "invalid host ID"
+    ctl upload 1 "$src" >/dev/null 2>&1
+    assert_eq "$?" 1 "missing destination argument"
+    ctl upload 1 "$TMP/missing-source" "$dst" >/dev/null 2>&1
+    assert_eq "$?" 4 "missing local file"
+    ctl upload 1 "$TMP" "$dst" >/dev/null 2>&1
+    assert_eq "$?" 4 "directory source rejected"
+    mkfifo "$TMP/upload-fifo"
+    timeout 3 "$BIN/myrieye-ctl" -s "$SOCK" upload 1 "$TMP/upload-fifo" "$dst" >/dev/null 2>&1
+    assert_eq "$?" 4 "FIFO source rejected without blocking"
+    ctl upload 999 "$src" "$dst" >/dev/null 2>&1
+    assert_eq "$?" 2 "unknown host"
+    ctl upload 1 "$src" "$TMP/missing-directory/dst" >/dev/null 2>&1
+    assert_eq "$?" 2 "remote begin failure"
+    # Rename over a directory fails at FINISH; the agent must remove the temp file.
+    ctl upload 1 "$src" "$TMP" >/dev/null 2>&1
+    assert_eq "$?" 2 "remote finish failure"
+    for i in $(seq 30); do
+        compgen -G "$TMP/.myrieye-*" >/dev/null || break
+        sleep 0.1
+    done
+    compgen -G "$TMP/.myrieye-*" >/dev/null && fail "temporary upload file leaked"
+    stop_server
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do

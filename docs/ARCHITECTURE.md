@@ -162,4 +162,7 @@ The master tracks one pending operation per ctl client, with generation-checked
 routing, unique internal request IDs, and a 30-second timeout. Each agent session
 allows one active upload. These states are process-local; the shared-memory layout
 is unchanged. `tests/upload_peer.c` drives the protocol for the `file_upload`
-integration case until a user-facing CLI command is added.
+integration case. The `cli_upload` case exercises the user-facing command in
+`console/upload.c`, which scans the local source before sending BEGIN, chunks
+and FINISH over one ctl connection. `console/cli.c` provides shared request/reply,
+argument parsing and help helpers; `console/main.c` dispatches the commands.

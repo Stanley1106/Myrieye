@@ -6,6 +6,8 @@
 - Architecture: `docs/ARCHITECTURE.md`. Wire protocol: `docs/PROTOCOL.md`.
 - File uploads: `server/file_handlers.[ch]` routes requests; `agent/file.[ch]` receives
   chunks. `tests/upload_peer.c` is built by `make integration` for the upload protocol case.
+- CLI upload logic is in `console/upload.[ch]`. Shared connection, request/reply,
+  parsing and help helpers are in `console/cli.[ch]`; `console/main.c` dispatches commands.
 
 ## Commands
 - Build: `make`
