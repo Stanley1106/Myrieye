@@ -157,3 +157,49 @@ One frame per message; the socket keeps message boundaries.
 4. Register a handler in the receiving side's table (`server/agent_handlers.c`,
    `server/console.c` or `agent_rx[]` in `agent/agent.c`).
 5. Document the body in this file, in the same PR.
+
+## File upload (0x0300 range)
+
+| Opcode | Name | Maximum body | Direction |
+|---|---|---|---|
+| `0x0300` | FILE_UPLOAD | 37000 | ctl → master; worker → agent |
+| `0x8300` | FILE_UPLOAD_RESULT | 32 | agent → worker; master → ctl |
+| `0x0301` | ROUTE_UPLOAD | 37008 | master → worker |
+| `0x8301` | ROUTE_UPLOAD_RESULT | 40 | worker → master |
+
+FILE_UPLOAD body: `u32 host_id, u32 transfer_id, u8 action, u64 size,
+u64 offset, u32 crc32, str path, bytes data`. All fields are present in every
+request. Path is at most 4095 bytes, without embedded NUL; data is at most
+32768 bytes. No trailing body bytes are accepted. Actions:
+
+- 1 BEGIN: destination path, complete file size and IEEE CRC32; offset and data
+  are empty/zero. Empty files have size and checksum zero.
+- 2 CHUNK: sequential offset, chunk CRC32 and data; path and size are empty/zero.
+- 3 FINISH: validate size and complete-file CRC32, then publish the temporary
+  file by atomic rename, replacing the destination. Other action fields are zero.
+- 4 CANCEL: remove the unfinished temporary file. Other action fields are zero.
+
+FILE_UPLOAD_RESULT body: `u32 host_id, u32 transfer_id, u16 code`, where code is
+zero for success or an existing protocol error code. Chunk and whole-file
+checksum mismatches report BAD_REQUEST. Local filesystem failures report INTERNAL.
+Master-side validation/routing failures use the existing ERROR response.
+
+The master replaces the client-provided transfer_id with the ctl connection ID.
+Each ctl connection owns one upload and must wait for each reply before sending
+its next operation. Each agent session accepts one active upload; competing BEGIN
+requests receive FULL without affecting it. Request IDs in ctl replies match the
+original request. Internal request IDs are unique master-generated tokens, so late
+replies cannot complete a newer operation. Internal CANCEL uses request ID zero.
+
+ROUTE_UPLOAD prefixes the FILE_UPLOAD body with `u32 connection_generation`;
+ROUTE_UPLOAD_RESULT prefixes the FILE_UPLOAD_RESULT body with the same field.
+The master validates the worker, host, generation, transfer and request token on
+replies. Workers deliver only to the matching host connection generation.
+
+Uploads are cancelled on ctl disconnect, after 30 seconds without an acknowledged
+operation, or at agent session end. The agent also expires idle uploads after 30
+seconds, checked as frames arrive; connection receive timeouts cover a silent
+server. Cancellation is best effort over IPC; agent expiry cleans up if cancellation
+cannot be queued. No resume is supported. Temporary files use mode 0600 and
+close-on-exec descriptors. Publishing does not promise power-loss durability.
+The CLI upload command is not yet implemented.

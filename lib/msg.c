@@ -1,6 +1,7 @@
 #include "myrieye/msg.h"
 
 #include <errno.h>
+#include <string.h>
 
 const char *my_err_name(uint16_t code)
 {
@@ -379,4 +380,60 @@ int my_enc_task_list(struct my_buf *body, uint32_t total, const struct my_task_i
 int my_dec_task_list_hdr(struct my_rd *r, uint32_t *total, uint32_t *n)
 {
     return dec_list_hdr(r, total, n, MY_MAX_HOSTS);
+}
+
+int my_enc_file_upload(struct my_buf *body, const struct my_file_upload *v)
+{
+    if (v->action < MY_FILE_BEGIN || v->action > MY_FILE_CANCEL ||
+        v->data_len > MY_FILE_CHUNK_MAX || (v->data_len && !v->data) ||
+        !memchr(v->path, 0, sizeof v->path)) {
+        errno = EINVAL;
+        return -1;
+    }
+    WR(body);
+    my_wr_u32(&w, v->host_id);
+    my_wr_u32(&w, v->transfer_id);
+    my_wr_u8(&w, v->action);
+    my_wr_u64(&w, v->size);
+    my_wr_u64(&w, v->offset);
+    my_wr_u32(&w, v->crc32);
+    my_wr_str(&w, v->path);
+    my_wr_bytes(&w, v->data, v->data_len);
+    return wr_done(&w);
+}
+
+int my_dec_file_upload(const uint8_t *p, size_t n, struct my_file_upload *v)
+{
+    RD(p, n);
+    v->host_id = my_rd_u32(&r);
+    v->transfer_id = my_rd_u32(&r);
+    v->action = my_rd_u8(&r);
+    v->size = my_rd_u64(&r);
+    v->offset = my_rd_u64(&r);
+    v->crc32 = my_rd_u32(&r);
+    my_rd_str(&r, v->path, sizeof v->path);
+    v->data = my_rd_bytes(&r, &v->data_len, MY_FILE_CHUNK_MAX);
+    if (v->action < MY_FILE_BEGIN || v->action > MY_FILE_CANCEL || r.off != n)
+        r.err = EPROTO;
+    return rd_done(&r);
+}
+
+int my_enc_file_result(struct my_buf *body, const struct my_file_result *v)
+{
+    WR(body);
+    my_wr_u32(&w, v->host_id);
+    my_wr_u32(&w, v->transfer_id);
+    my_wr_u16(&w, v->code);
+    return wr_done(&w);
+}
+
+int my_dec_file_result(const uint8_t *p, size_t n, struct my_file_result *v)
+{
+    RD(p, n);
+    v->host_id = my_rd_u32(&r);
+    v->transfer_id = my_rd_u32(&r);
+    v->code = my_rd_u16(&r);
+    if (r.off != n || v->code > MY_ERR_INTERNAL)
+        r.err = EPROTO;
+    return rd_done(&r);
 }

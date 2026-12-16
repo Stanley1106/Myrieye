@@ -299,8 +299,75 @@ static void test_msg_truncated_body_rejected(void)
     T_EQ_I(my_dec_hello_ack(wire, sizeof wire, &b), -1);
 }
 
+static void test_file_messages(void)
+{
+    uint8_t data[] = {0, 255, 3};
+    struct my_file_upload a = {.host_id = 2,
+                               .transfer_id = 99,
+                               .action = MY_FILE_CHUNK,
+                               .size = UINT64_MAX,
+                               .offset = 1234,
+                               .crc32 = 5678,
+                               .path = "/tmp/file",
+                               .data = data,
+                               .data_len = sizeof data},
+                          b;
+    struct my_buf buf;
+    my_buf_init(&buf, MY_MAX_BODY);
+    T_EQ_I(my_enc_file_upload(&buf, &a), 0);
+    T_EQ_I(my_dec_file_upload(my_buf_ptr(&buf), buf.len, &b), 0);
+    T_EQ_U(b.host_id, a.host_id);
+    T_EQ_U(b.transfer_id, a.transfer_id);
+    T_EQ_U(b.action, a.action);
+    T_EQ_U(b.size, a.size);
+    T_EQ_U(b.offset, a.offset);
+    T_EQ_U(b.crc32, a.crc32);
+    T_EQ_STR(b.path, a.path);
+    T_EQ_U(b.data_len, sizeof data);
+    T_EQ_MEM(b.data, data, sizeof data);
+    for (size_t n = 0; n < buf.len; n++)
+        T_EQ_I(my_dec_file_upload(my_buf_ptr(&buf), n, &b), -1);
+    /* Both direct and IPC opcodes preserve their bodies in frame round trips. */
+    uint16_t ops[] = {MY_OP_FILE_UPLOAD, MY_OP_ROUTE_UPLOAD, MY_OP_FILE_UPLOAD_RESULT,
+                      MY_OP_ROUTE_UPLOAD_RESULT};
+    for (size_t k = 0; k < sizeof ops / sizeof ops[0]; k++) {
+        struct my_buf frame, body;
+        my_buf_init(&frame, MY_MAX_BODY);
+        my_buf_init(&body, MY_MAX_BODY);
+        struct my_wr w = {&body, 0};
+        if (k == 1 || k == 3)
+            my_wr_u32(&w, 7);
+        if (k < 2)
+            T_EQ_I(my_enc_file_upload(&body, &a), 0);
+        else {
+            struct my_file_result result = {2, 99, MY_ERR_BAD_REQUEST}, decoded;
+            T_EQ_I(my_enc_file_result(&body, &result), 0);
+            size_t skip = k == 3 ? 4 : 0;
+            T_EQ_I(my_dec_file_result(my_buf_ptr(&body) + skip, body.len - skip, &decoded), 0);
+            T_EQ_U(decoded.host_id, 2);
+            T_EQ_U(decoded.transfer_id, 99);
+            T_EQ_U(decoded.code, MY_ERR_BAD_REQUEST);
+            for (size_t n = 0; n < body.len - skip; n++)
+                T_EQ_I(my_dec_file_result(my_buf_ptr(&body) + skip, n, &decoded), -1);
+        }
+        T_EQ_I(my_frame_encode(&frame, ops[k], 0, 42, my_buf_ptr(&body), body.len), 0);
+        struct my_hdr h;
+        const uint8_t *p;
+        size_t len;
+        T_EQ_I(my_frame_parse(my_buf_ptr(&frame), frame.len, &h, &p, &len), MY_PARSE_OK);
+        T_EQ_U(h.opcode, ops[k]);
+        T_EQ_MEM(p, my_buf_ptr(&body), body.len);
+        my_buf_free(&body);
+        my_buf_free(&frame);
+    }
+    a.data_len = MY_FILE_CHUNK_MAX + 1;
+    T_EQ_I(my_enc_file_upload(&buf, &a), -1);
+    my_buf_free(&buf);
+}
+
 int main(void)
 {
+    T_RUN(test_file_messages);
     T_RUN(test_msg_hello_roundtrip);
     T_RUN(test_msg_hello_long_field_rejected);
     T_RUN(test_msg_hello_ack_roundtrip);
