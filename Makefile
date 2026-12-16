@@ -122,3 +122,7 @@ clean:
 	rm -rf build
 
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
+
+.PHONY: security-test
+security-test: all $(BUILD)/tests/mkframe
+	BUILD=$(BUILD) python3 tests/security.py
