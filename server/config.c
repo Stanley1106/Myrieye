@@ -9,8 +9,8 @@
 static void usage(FILE *f)
 {
     fprintf(f, "usage: myrieyed [-b addr] [-p port] [-w workers] [-s sock] [-n shm] [-a audit]\n"
-               "                [-t token] [-i heartbeat_ms] [-v]\n"
-               "  token: -t or $MYRIEYE_TOKEN (required)\n");
+               "                [-i heartbeat_ms] [-v]\n"
+               "  MYRIEYE_KEYS and TLS credentials required; see docs/SECURITY.md\n");
 }
 
 static int parse_num(const char *s, long min, long max, long *out)
@@ -45,9 +45,7 @@ int srv_config_parse(struct srv_config *c, int argc, char **argv)
     strcpy(c->audit_path, "./myrieye-audit.log");
     c->hb_interval_ms = SRV_DEFAULT_HB_MS;
     c->level = MY_LOG_INFO;
-    const char *env = getenv("MYRIEYE_TOKEN");
-    if (env && copy_opt(c->token, sizeof c->token, env, "token") < 0)
-        return -1;
+    c->keys_path = getenv("MYRIEYE_KEYS");
 
     optind = 1;
     int opt;
@@ -80,9 +78,8 @@ int srv_config_parse(struct srv_config *c, int argc, char **argv)
                 return -1;
             break;
         case 't':
-            if (copy_opt(c->token, sizeof c->token, optarg, "token") < 0)
-                return -1;
-            break;
+            fprintf(stderr, "shared token removed; configure MYRIEYE_KEYS\n");
+            return -1;
         case 'i':
             if (parse_num(optarg, 100, 3600000, &v) < 0)
                 goto bad;
@@ -100,8 +97,8 @@ int srv_config_parse(struct srv_config *c, int argc, char **argv)
     }
     if (optind != argc)
         goto bad;
-    if (c->token[0] == '\0') {
-        fprintf(stderr, "myrieyed: a token is required (-t or $MYRIEYE_TOKEN)\n");
+    if (!c->keys_path || !*c->keys_path) {
+        fprintf(stderr, "MYRIEYE_KEYS is required\n");
         return -1;
     }
     return 0;

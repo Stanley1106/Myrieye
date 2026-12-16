@@ -20,7 +20,9 @@ static int on_hello(void *ctx, const struct my_hdr *h, const uint8_t *body)
         wconn_error(wc, h->req_id, MY_ERR_PROTOCOL, "bad hello", 1);
         return 0;
     }
-    if (!my_constant_time_eq(hello.token, w->cfg->token)) {
+    const char *key = my_keys_get(w->cfg->keys, hello.machine_id);
+    if (!key || strlen(hello.token) != MY_KEY_HEX_LEN ||
+        CRYPTO_memcmp(hello.token, key, MY_KEY_HEX_LEN) != 0) {
         MY_WARN("conn %u: bad token from machine %s", wc->c.id, hello.machine_id);
         wconn_error(wc, h->req_id, MY_ERR_AUTH, "bad token", 1);
         return 0;

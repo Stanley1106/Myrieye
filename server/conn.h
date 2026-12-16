@@ -2,6 +2,7 @@
 #define MYRIEYE_SERVER_CONN_H
 
 #include <stdint.h>
+#include "myrieye/security.h"
 
 #include "myrieye/buf.h"
 #include "myrieye/proto.h"
@@ -18,6 +19,9 @@ struct conn {
     uint32_t id;
     void *user;
     int closing;
+    SSL *tls;
+    int tls_ready, handshake_wait, read_wait, write_wait;
+    size_t write_retry;
 };
 
 typedef int (*conn_frame_fn)(struct conn *c, const struct my_hdr *h, const uint8_t *body,

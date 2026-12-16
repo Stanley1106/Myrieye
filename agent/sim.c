@@ -92,7 +92,7 @@ static int sim_session(struct sim *sim, struct session *s, unsigned *seed)
             next_hb = now + hb;
         }
         int wait = (int)(next_hb - now < SIM_POLL_MS ? next_hb - now : SIM_POLL_MS);
-        int n = poll(&pfd, 1, wait);
+        int n = session_pending(s) ? 1 : poll(&pfd, 1, wait);
         if (n < 0 && errno != EINTR)
             return -1;
         if (n <= 0)
@@ -133,7 +133,6 @@ static void *sim_thread_main(void *arg)
     struct stats *st = &sim->st;
     struct my_hello hello;
     memset(&hello, 0, sizeof hello);
-    memcpy(hello.token, c->token, sizeof hello.token);
     snprintf(hello.machine_id, sizeof hello.machine_id, "%.40s-%04d", c->sim_prefix, th->idx);
     memcpy(hello.hostname, hello.machine_id, sizeof hello.hostname);
     snprintf(hello.os, sizeof hello.os, "Simulated");

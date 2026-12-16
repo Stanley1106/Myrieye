@@ -2,10 +2,13 @@
 BUILD=${BUILD:-build}
 BIN=$BUILD/bin
 MKFRAME=$BUILD/tests/mkframe
-TOKEN=it-token
 PORT=$((20000 + $$ % 20000))
 SHM=/myrieye-it-$$
 TMP=$(mktemp -d /tmp/myrieye-it.XXXXXX)
+python3 tools/provision.py "$TMP/pki" --host it-a --host it-b --host it-dup --host it-peer --sim 600 >/dev/null || exit 1
+export MYRIEYE_CERT=$TMP/pki/server.pem MYRIEYE_KEY=$TMP/pki/server.key
+export MYRIEYE_CA=$TMP/pki/ca.pem MYRIEYE_KEYS=$TMP/pki/hosts.tsv
+TOKEN=$(awk -F '\t' '$1 == "it-peer" {print $2}' "$MYRIEYE_KEYS")
 SOCK=$TMP/ctl.sock
 AUDIT=$TMP/audit.log
 SRV_PID=
@@ -26,7 +29,7 @@ assert_eq()
 # start_server [extra myrieyed flags...]: runs the server in its own session (pgid = pid).
 start_server()
 {
-    setsid "$BIN/myrieyed" -p "$PORT" -n "$SHM" -s "$SOCK" -a "$AUDIT" -t "$TOKEN" "$@" \
+    setsid "$BIN/myrieyed" -p "$PORT" -n "$SHM" -s "$SOCK" -a "$AUDIT" "$@" \
         2>>"$TMP/server.log" &
     SRV_PID=$!
     # wait until the server answers: a stale socket file from a killed server may still exist
@@ -56,7 +59,7 @@ start_agent()
 {
     local mid=$1
     shift
-    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" -t "$TOKEN" --machine-id "$mid" "$@" \
+    "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" --machine-id "$mid" "$@" \
         2>>"$TMP/agent-$mid.log" &
     AGENT_PID=$!
     AGENT_PIDS="$AGENT_PIDS $AGENT_PID"

@@ -5,6 +5,7 @@
 
 #include "myrieye/log.h"
 #include "myrieye/msg.h"
+#include "myrieye/security.h"
 
 #define SRV_DEFAULT_PORT 9500
 #define SRV_DEFAULT_WORKERS 4
@@ -18,13 +19,16 @@ struct srv_config {
     char sock_path[108];
     char shm_name[64];
     char audit_path[256];
-    char token[MY_STR];
+    const char *keys_path;
+    struct my_keys *keys;
+    SSL_CTX *tls;
     uint32_t hb_interval_ms;
     enum my_log_level level;
 };
 
-/* -b bind -p port -w workers -s sock -n shm -a audit -t token -i hb_ms -v (debug) -h.
- * The token falls back to $MYRIEYE_TOKEN. Returns 0, 1 for -h (usage printed), -1 on error. */
+/* -b bind -p port -w workers -s sock -n shm -a audit -i hb_ms -v (debug) -h.
+ * Credentials are loaded from MYRIEYE_KEYS and TLS environment variables. Returns 0, 1 for -h
+ * (usage printed), -1 on error. */
 int srv_config_parse(struct srv_config *c, int argc, char **argv);
 
 #endif

@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# MYRIEYE_SERVER, MYRIEYE_PORT and MYRIEYE_TOKEN; copy agent.env.example to agent.env
+# MYRIEYE_SERVER, MYRIEYE_PORT, MYRIEYE_CA and MYRIEYE_KEYS; copy agent.env.example to agent.env
 EnvironmentFile=/etc/myrieye/agent.env
 ExecStart=/usr/local/bin/myrieye-agent -H ${MYRIEYE_SERVER} -p ${MYRIEYE_PORT}
 # root so repair commands can manage services and packages

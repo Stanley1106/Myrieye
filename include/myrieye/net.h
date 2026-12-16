@@ -23,7 +23,8 @@ int my_peer_ip(int fd, char out[46]);
 ssize_t my_read_full(int fd, void *p, size_t n);
 int my_write_full(int fd, const void *p, size_t n); /* MSG_NOSIGNAL on sockets; EINTR-safe */
 
-/* Blocking frame I/O for the agent and ctl. body may be NULL. */
+/* Blocking frame I/O for local ctl and test helpers. Network agents use TLS sessions. body may be
+ * NULL. */
 int my_send_frame(int fd, uint16_t op, uint32_t req_id, const struct my_buf *body);
 /* 1 = frame (hdr, *body valid until the next call; points into scratch), 0 = EOF, -1 = io
  * error, or (my_parse_rc - 100) on a protocol error. scratch's max must fit the frame. */
