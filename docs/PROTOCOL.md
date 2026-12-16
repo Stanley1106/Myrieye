@@ -202,4 +202,7 @@ seconds, checked as frames arrive; connection receive timeouts cover a silent
 server. Cancellation is best effort over IPC; agent expiry cleans up if cancellation
 cannot be queued. No resume is supported. Temporary files use mode 0600 and
 close-on-exec descriptors. Publishing does not promise power-loss durability.
-The CLI upload command is not yet implemented.
+The CLI command is `myrieye-ctl upload <host_id> <local_path> <remote_path>`.
+It scans the source for size and CRC32 before BEGIN, then sends chunks on the
+same connection. The source must be a regular file; a changed size or checksum
+during the second read aborts publication. Disconnect cancels incomplete uploads.

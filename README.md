@@ -75,6 +75,7 @@ build/bin/myrieye-ctl exec 1,2,3 hostname
 build/bin/myrieye-ctl exec --all --async df -h /
 build/bin/myrieye-ctl tasks
 build/bin/myrieye-ctl task 1
+build/bin/myrieye-ctl upload 101 ./report.bin /tmp/report.bin
 ```
 
 ```
@@ -94,6 +95,13 @@ simulated: uptime -p
 ```
 
 Simulated hosts answer every command with `simulated: <command>`; real agents run it with `/bin/sh -c`. `exec` waits for results unless `--async` is given. A command for an offline host waits in the queue until the host reconnects, for up to 5 minutes. Ctl exit codes: 0 ok, 1 usage, 2 server error, 3 cannot connect, 4 task failed or nonzero exit. Every task state change is appended to `./myrieye-audit.log`.
+
+`upload <host_id> <local_path> <remote_path>` sends a regular local file to an online
+real agent. Paths with spaces must be quoted. It validates per-chunk and whole-file
+CRC32 before atomically replacing the destination; failed transfers preserve the
+existing destination. Destination directories must already exist. Uploaded files
+have mode 0600. Upload exit codes are 0 for success, 1 for invalid arguments, 2 for
+a server/agent error, 3 for a connection failure, and 4 for a local file failure.
 
 Press Ctrl-C on the server to shut down. It stops the workers and removes its shared memory and socket file.
 
