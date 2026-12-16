@@ -9,7 +9,7 @@ OPT := -O2 -g
 endif
 CFLAGS += $(WARN) $(OPT) -MMD -MP -fPIC -D_GNU_SOURCE -Iinclude
 LDFLAGS += $(OPT)
-LIBS := -lpthread -lrt
+LIBS := -lpthread -lrt -lssl -lcrypto
 
 LIB_SRC := $(wildcard lib/*.c)
 LIB_OBJ := $(LIB_SRC:%.c=$(BUILD)/%.o)
