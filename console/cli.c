@@ -38,15 +38,20 @@ int ctl_call(struct ctl *c, uint16_t op, const struct my_buf *req, struct my_hdr
         return EXIT_CONNECT;
     }
     int rc = ctl_recv(c, id, h, body);
-    if (rc != EXIT_OK) return rc;
+    if (rc != EXIT_OK)
+        return rc;
     if (h->opcode == MY_OP_ERROR) {
         struct my_error e;
         if (my_dec_error(*body, h->body_len, &e) == 0)
             fprintf(stderr, "error: %s: %s\n", my_err_name(e.code), e.msg);
-        else fprintf(stderr, "error: malformed error reply\n");
+        else
+            fprintf(stderr, "error: malformed error reply\n");
         return EXIT_SERVER;
     }
-    if (h->opcode != (op | MY_OP_RESPONSE)) { fprintf(stderr, "error: unexpected reply %s\n", my_op_name(h->opcode)); return EXIT_SERVER; }
+    if (h->opcode != (op | MY_OP_RESPONSE)) {
+        fprintf(stderr, "error: unexpected reply %s\n", my_op_name(h->opcode));
+        return EXIT_SERVER;
+    }
     return EXIT_OK;
 }
 

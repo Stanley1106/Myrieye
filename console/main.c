@@ -301,10 +301,10 @@ int main(int argc, char **argv)
         int (*fn)(struct ctl *, int, char **);
         int no_args;
     } cmds[] = {
-        {"hosts", cmd_hosts, 0},   {"stats", cmd_stats, 1}, {"exec", cmd_exec, 0},
-        {"tasks", cmd_tasks, 0},   {"task", cmd_task, 0},   {"upload", cmd_upload, 0}, {"download", cmd_download, 0},
-        {"tag", cmd_tag, 0},       {"untag", cmd_untag, 0}, {"tags", cmd_tags, 0},
-        {"alerts", cmd_alerts, 0},
+        {"hosts", cmd_hosts, 0},       {"stats", cmd_stats, 1},   {"exec", cmd_exec, 0},
+        {"tasks", cmd_tasks, 0},       {"task", cmd_task, 0},     {"upload", cmd_upload, 0},
+        {"download", cmd_download, 0}, {"tag", cmd_tag, 0},       {"untag", cmd_untag, 0},
+        {"tags", cmd_tags, 0},         {"alerts", cmd_alerts, 0},
     };
     const char *cmd = argv[optind];
     int (*fn)(struct ctl *, int, char **) = NULL;
