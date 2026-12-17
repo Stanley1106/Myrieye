@@ -11,14 +11,17 @@ void ctl_usage(FILE *f)
 {
     fprintf(f, "usage: myrieye-ctl [-s socket] <command>\n"
                "commands:\n"
-               "  hosts                           list known hosts\n"
+               "  hosts [--tag tag]               list known hosts\n"
                "  stats                           server counters\n"
-               "  exec <ids|--all> [--timeout ms] [--async] <command...>\n"
+               "  exec <ids|--all|--tag tag> [--timeout ms] [--async] <command...>\n"
                "                                  run a shell command; ids like 1,2,5\n"
                "  upload <host_id> <local_path> <remote_path>\n"
                "                                  upload a file to a real agent\n"
                "  tasks [host_id]                 recent tasks, newest first\n"
                "  task <id>                       one task with its output\n"
+               "  tag|untag <host_id> <tag>       add or remove a host tag (group)\n"
+               "  tags [tag]                      tagged hosts\n"
+               "  alerts [host_id]                active alerts, then recently resolved\n"
                "exit: 0 ok, 1 usage, 2 server error, 3 cannot connect, 4 task or upload failed\n");
 }
 

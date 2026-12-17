@@ -8,6 +8,7 @@
 
 #include "cli.h"
 #include "format.h"
+#include "groups.h"
 #include "upload.h"
 #include "myrieye/clock.h"
 #include "myrieye/msg.h"
@@ -15,8 +16,20 @@
 
 static int cmd_hosts(struct ctl *c, int argc, char **argv)
 {
-    (void)argc;
-    (void)argv;
+    static uint32_t tagged[MY_MAX_HOSTS];
+    uint32_t n_tagged = 0;
+    const char *tag = NULL;
+    if (argc == 3 && strcmp(argv[1], "--tag") == 0) {
+        tag = argv[2];
+    } else if (argc != 1) {
+        ctl_usage(stderr);
+        return EXIT_USAGE;
+    }
+    if (tag) {
+        int trc = groups_hosts_with_tag(c, tag, tagged, MY_MAX_HOSTS, &n_tagged);
+        if (trc != EXIT_OK)
+            return trc;
+    }
     struct my_page_req pr = {0, 0};
     struct my_buf req;
     int rc = EXIT_OK, header = 0;
@@ -44,7 +57,11 @@ static int cmd_hosts(struct ctl *c, int argc, char **argv)
                 rc = ctl_bad_reply();
                 goto out;
             }
-            fmt_host_row(stdout, &hi, now);
+            int keep = !tag;
+            for (uint32_t k = 0; k < n_tagged && !keep; k++)
+                keep = tagged[k] == hi.host_id;
+            if (keep)
+                fmt_host_row(stdout, &hi, now);
         }
         pr.offset += n;
         if (n == 0 || pr.offset >= total)
@@ -114,6 +131,14 @@ static int cmd_exec(struct ctl *c, int argc, char **argv)
     for (; i < argc; i++) {
         if (strcmp(argv[i], "--all") == 0 && !x.n_hosts) {
             x.all = 1;
+        } else if (strcmp(argv[i], "--tag") == 0 && i + 1 < argc && !x.all && !x.n_hosts) {
+            int trc = groups_hosts_with_tag(c, argv[++i], x.host_ids, MY_MAX_HOSTS, &x.n_hosts);
+            if (trc != EXIT_OK)
+                return trc;
+            if (!x.n_hosts) {
+                fprintf(stderr, "error: no host has tag %s\n", argv[i]);
+                return EXIT_SERVER;
+            }
         } else if (strcmp(argv[i], "--async") == 0) {
             async = 1;
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
@@ -275,8 +300,10 @@ int main(int argc, char **argv)
         int (*fn)(struct ctl *, int, char **);
         int no_args;
     } cmds[] = {
-        {"hosts", cmd_hosts, 1}, {"stats", cmd_stats, 1}, {"exec", cmd_exec, 0},
-        {"tasks", cmd_tasks, 0}, {"task", cmd_task, 0},   {"upload", cmd_upload, 0},
+        {"hosts", cmd_hosts, 0},   {"stats", cmd_stats, 1}, {"exec", cmd_exec, 0},
+        {"tasks", cmd_tasks, 0},   {"task", cmd_task, 0},   {"upload", cmd_upload, 0},
+        {"tag", cmd_tag, 0},       {"untag", cmd_untag, 0}, {"tags", cmd_tags, 0},
+        {"alerts", cmd_alerts, 0},
     };
     const char *cmd = argv[optind];
     int (*fn)(struct ctl *, int, char **) = NULL;
