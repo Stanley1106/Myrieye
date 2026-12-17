@@ -22,3 +22,4 @@ pki-*/
 hosts.tsv
 sim.tsv
 myrieye-tags.tsv
+bench-out/
