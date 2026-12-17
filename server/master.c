@@ -184,6 +184,8 @@ static void on_worker_msg(struct master *m, struct wslot *s)
             router_host_down(&m->rt, host_id, gen);
     } else if (h.opcode == MY_OP_ROUTE_UPLOAD_RESULT) {
         file_upload_result(m->cs, (int)(s - m->workers), &h, body);
+    } else if (h.opcode == MY_OP_ROUTE_DOWNLOAD_RESULT) {
+        file_download_result(m->cs, (int)(s - m->workers), &h, body);
     } else if (h.opcode == MY_OP_ROUTE_EXEC_RESULT) {
         router_exec_result(&m->rt, body, h.body_len);
     } else {

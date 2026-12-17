@@ -324,6 +324,16 @@ static void route_upload(struct worker *w, const struct my_hdr *h, const uint8_t
     my_buf_free(&b);
 }
 
+static void route_download(struct worker *w, const struct my_hdr *h, const uint8_t *body)
+{
+    struct my_rd r; my_rd_init(&r,body,h->body_len); uint32_t gen=my_rd_u32(&r); struct my_file_download v;
+    if (!my_rd_ok(&r) || my_dec_file_download(body+4,h->body_len-4,&v)<0) return;
+    struct wconn *wc=find_host(w,v.host_id,gen); struct my_buf b; my_buf_init(&b,37000); int rc=-1;
+    if (wc && my_enc_file_download(&b,&v)==0) rc=wconn_reply(wc,MY_OP_FILE_DOWNLOAD,h->req_id,&b);
+    if (rc==0 && conn_flush(&wc->c)>=0) set_events(w,wc); else if (wc) close_conn(w,wc);
+    my_buf_free(&b);
+}
+
 static void on_ipc(struct worker *w)
 {
     struct my_buf scratch;
@@ -343,6 +353,8 @@ static void on_ipc(struct worker *w)
         w->stopping = 1;
     } else if (h.opcode == MY_OP_ROUTE_UPLOAD) {
         route_upload(w, &h, body);
+    } else if (h.opcode == MY_OP_ROUTE_DOWNLOAD) {
+        route_download(w, &h, body);
     } else if (h.opcode == MY_OP_ROUTE_EXEC) {
         route_exec(w, &h, body);
     } else {

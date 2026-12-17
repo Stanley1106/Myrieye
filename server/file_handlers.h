@@ -17,7 +17,11 @@ struct file_route {
 };
 
 void file_upload_disconnect(struct cclient *cl);
+void file_download_disconnect(struct cclient *cl);
 void file_upload_tick(struct cclient *cl, uint64_t now);
+int file_on_download(void *ctx, const struct my_hdr *h, const uint8_t *body);
+int file_on_download_result(void *ctx, const struct my_hdr *h, const uint8_t *body);
+void file_download_result(struct console *cs, int worker, const struct my_hdr *h, const uint8_t *body);
 void file_upload_result(struct console *cs, int worker, const struct my_hdr *h,
                         const uint8_t *body);
 

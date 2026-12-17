@@ -21,6 +21,7 @@ struct cclient {
     struct console *cs;
     uint32_t events;
     struct file_route upload;
+    struct file_route download;
     int reply_ready; /* a waiter finished; flushed after the waiter list walk */
     struct cclient *prev, *next;
 };
