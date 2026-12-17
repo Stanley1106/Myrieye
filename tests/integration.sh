@@ -470,6 +470,58 @@ case_cli_upload()
     stop_server
 }
 
+case_tags_and_exec_by_tag()
+{
+    start_server -w 2 -i 500 || return
+    two_agents
+    ctl tag 1 lab && ctl tag 2 web && ctl tag 2 lab || fail "tag commands"
+    ctl tag 2 lab || fail "adding a tag twice"
+    ctl tags | grep -qE '^1 +lab$' || fail "tags: $(ctl tags)"
+    ctl tags | grep -qE '^2 +web,lab$' || fail "tags: $(ctl tags)"
+    assert_eq "$(ctl tags web | tail -n +2 | awk '{print $1}')" 2 "tags web"
+    assert_eq "$(ctl hosts --tag web | tail -n +2 | wc -l)" 1 "hosts --tag web rows"
+    assert_eq "$(ctl hosts --tag web | tail -n +2 | awk '{print $1}')" 2 "hosts --tag web id"
+    assert_eq "$(ctl exec --tag lab echo hi | tail -n +2 | awk '$4 == "DONE"' | wc -l)" 2 \
+        "exec --tag lab DONE rows"
+    ctl exec --tag web echo only-b | grep -qx only-b || fail "single-host exec --tag"
+    ctl exec --tag nobody echo x >/dev/null 2>&1
+    assert_eq "$?" 2 "exec --tag with no hosts"
+    ctl untag 1 lab || fail "untag"
+    ctl untag 1 lab 2>/dev/null
+    assert_eq "$?" 2 "untag a missing tag"
+    ctl tag 1 'bad tag' 2>/dev/null
+    assert_eq "$?" 1 "invalid tag"
+    ctl tag 99 lab 2>/dev/null
+    assert_eq "$?" 2 "unknown host"
+    grep -qP '^it-b\tweb,lab$' "$TAGS" || fail "tags file: $(cat "$TAGS")"
+    grep -q '^it-a' "$TAGS" && fail "untagged machine still saved"
+    # Tags belong to the machine: they survive a server restart and the agent reconnecting.
+    stop_server
+    start_server -w 2 -i 500 || return
+    wait_cmd 10 '^[12] +web,lab$' ctl tags || fail "tags after restart: $(ctl tags)"
+    stop_server
+}
+
+case_alerts_fire_and_resolve()
+{
+    start_server -w 2 -i 500 -A cpu=0:1 -A offline=1 -A mem=off -A disk=off || return
+    start_agent it-a
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "it-a did not register"
+    wait_cmd 5 ' cpu +FIRING ' ctl alerts || fail "cpu alert: $(ctl alerts)"
+    grep -q 'alert FIRING id=1 host_id=1 host=.* cpu=' "$TMP/server.log" || fail "no FIRING log"
+    stop_agents
+    wait_cmd 5 ' offline +FIRING ' ctl alerts || fail "offline alert: $(ctl alerts)"
+    ctl alerts | grep -qE ' cpu +FIRING ' || fail "cpu alert changed while offline"
+    start_agent it-a
+    wait_cmd 8 ' offline +RESOLVED ' ctl alerts || fail "offline not resolved: $(ctl alerts)"
+    assert_eq "$(ctl alerts 1 | tail -n +2 | wc -l)" 2 "alerts for host 1"
+    assert_eq "$(ctl alerts 2 | tail -n +2 | wc -l)" 0 "alerts for host 2"
+    stop_server
+    "$BIN/myrieyed" -n "$SHM" -s "$SOCK" -A gpu=1:1 2>"$TMP/bad-rule.log"
+    assert_eq "$?" 2 "server exit code for a bad alert rule"
+    grep -q 'bad alert rule' "$TMP/bad-rule.log" || fail "bad rule message"
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do
@@ -483,7 +535,7 @@ for c in $CASES; do
     "case_$c"
     stop_agents
     stop_server
-    rm -f "/dev/shm$SHM" "$SOCK"
+    rm -f "/dev/shm$SHM" "$SOCK" "$TAGS"
     if cat "$TMP"/*.log 2>/dev/null | grep -qE 'AddressSanitizer|LeakSanitizer|runtime error'; then
         fail "sanitizer report in a server or agent log"
         grep -hE "ERROR: AddressSanitizer|^    #[0-3] " "$TMP"/*.log | head -6 >&2

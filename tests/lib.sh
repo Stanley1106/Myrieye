@@ -11,6 +11,7 @@ export MYRIEYE_CA=$TMP/pki/ca.pem MYRIEYE_KEYS=$TMP/pki/hosts.tsv
 TOKEN=$(awk -F '\t' '$1 == "it-peer" {print $2}' "$MYRIEYE_KEYS")
 SOCK=$TMP/ctl.sock
 AUDIT=$TMP/audit.log
+TAGS=$TMP/tags.tsv
 SRV_PID=
 SRV_STATUS=
 FAILS=0
@@ -29,7 +30,7 @@ assert_eq()
 # start_server [extra myrieyed flags...]: runs the server in its own session (pgid = pid).
 start_server()
 {
-    setsid "$BIN/myrieyed" -p "$PORT" -n "$SHM" -s "$SOCK" -a "$AUDIT" "$@" \
+    setsid "$BIN/myrieyed" -p "$PORT" -n "$SHM" -s "$SOCK" -a "$AUDIT" -g "$TAGS" "$@" \
         2>>"$TMP/server.log" &
     SRV_PID=$!
     # wait until the server answers: a stale socket file from a killed server may still exist
@@ -102,6 +103,18 @@ wait_state()
     local i
     for i in $(seq $(($3 * 10))); do
         task_state "$1" | grep -qE "$2" && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+# wait_cmd <seconds> <regex> <command...>: 0 once the command's output matches.
+wait_cmd()
+{
+    local secs=$1 re=$2 i
+    shift 2
+    for i in $(seq $((secs * 10))); do
+        "$@" 2>/dev/null | grep -qE "$re" && return 0
         sleep 0.1
     done
     return 1
