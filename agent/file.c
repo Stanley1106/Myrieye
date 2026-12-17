@@ -69,6 +69,24 @@ fail:;
     return -1;
 }
 
+static int sync_parent_dir(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    size_t len = slash == path ? 1 : (size_t)(slash - path);
+    char *dir = strndup(path, len);
+    if (!dir)
+        return -1;
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(dir);
+    if (fd < 0)
+        return -1;
+    int rc = fsync(fd);
+    int error = errno;
+    close(fd);
+    errno = error;
+    return rc;
+}
+
 static int upload_fail(struct file_upload *upload, int error)
 {
     if (upload && !upload->finished)
@@ -113,12 +131,19 @@ int file_upload_finish(struct file_upload *upload)
         return upload_fail(upload, EBADMSG);
     int fd = upload->fd;
     upload->fd = -1;
+    /* Flush the data before publishing so a crash cannot leave an empty target. */
+    if (fsync(fd) < 0) {
+        int error = errno;
+        close(fd);
+        return upload_fail(upload, error);
+    }
     if (close(fd) < 0)
         return upload_fail(upload, errno);
     if (rename(upload->temp_path, upload->path) < 0)
         return upload_fail(upload, errno);
     upload->finished = 1;
-    return 0;
+    /* The new file is in place; flush the directory so the rename survives a crash. */
+    return sync_parent_dir(upload->path);
 }
 
 void file_upload_free(struct file_upload *upload)
