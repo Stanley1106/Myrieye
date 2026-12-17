@@ -17,6 +17,8 @@ void ctl_usage(FILE *f)
                "                                  run a shell command; ids like 1,2,5\n"
                "  upload <host_id> [--mode NNNN] <local_path> <remote_path>\n"
                "                                  upload a file to a real agent (default 0755)\n"
+               "  download <host_id> <remote_path> <local_path>\n"
+               "                                  download a file from a real agent\n"
                "  tasks [host_id]                 recent tasks, newest first\n"
                "  task <id>                       one task with its output\n"
                "  tag|untag <host_id> <tag>       add or remove a host tag (group)\n"
@@ -35,6 +37,21 @@ int ctl_call(struct ctl *c, uint16_t op, const struct my_buf *req, struct my_hdr
         fprintf(stderr, "error: send: %s\n", strerror(errno));
         return EXIT_CONNECT;
     }
+    int rc = ctl_recv(c, id, h, body);
+    if (rc != EXIT_OK) return rc;
+    if (h->opcode == MY_OP_ERROR) {
+        struct my_error e;
+        if (my_dec_error(*body, h->body_len, &e) == 0)
+            fprintf(stderr, "error: %s: %s\n", my_err_name(e.code), e.msg);
+        else fprintf(stderr, "error: malformed error reply\n");
+        return EXIT_SERVER;
+    }
+    if (h->opcode != (op | MY_OP_RESPONSE)) { fprintf(stderr, "error: unexpected reply %s\n", my_op_name(h->opcode)); return EXIT_SERVER; }
+    return EXIT_OK;
+}
+
+int ctl_recv(struct ctl *c, uint32_t id, struct my_hdr *h, const uint8_t **body)
+{
     int rc = my_recv_frame(c->fd, &c->rx, h, body);
     if (rc <= 0) {
         fprintf(stderr, "error: %s\n",
@@ -45,18 +62,6 @@ int ctl_call(struct ctl *c, uint16_t op, const struct my_buf *req, struct my_hdr
     }
     if (h->req_id != id) {
         fprintf(stderr, "error: unexpected reply request ID\n");
-        return EXIT_SERVER;
-    }
-    if (h->opcode == MY_OP_ERROR) {
-        struct my_error e;
-        if (my_dec_error(*body, h->body_len, &e) == 0)
-            fprintf(stderr, "error: %s: %s\n", my_err_name(e.code), e.msg);
-        else
-            fprintf(stderr, "error: malformed error reply\n");
-        return EXIT_SERVER;
-    }
-    if (h->opcode != (op | MY_OP_RESPONSE)) {
-        fprintf(stderr, "error: unexpected reply %s\n", my_op_name(h->opcode));
         return EXIT_SERVER;
     }
     return EXIT_OK;
