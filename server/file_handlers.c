@@ -95,54 +95,104 @@ int file_on_upload(void *ctx, const struct my_hdr *h, const uint8_t *body)
 
 static int route_download(struct cclient *cl, const struct my_file_download *v, uint32_t req_id)
 {
-    struct router *rt = console_router(cl->cs); struct my_buf b; my_buf_init(&b, 37008);
-    struct my_wr w={&b,0}; my_wr_u32(&w, cl->download.gen); int rc=-1;
-    if (!w.err && my_enc_file_download(&b,v)==0)
-        rc=ipc_queue(&rt->out[cl->download.owner], MY_OP_ROUTE_DOWNLOAD, req_id, &b);
-    my_buf_free(&b); return rc;
+    struct router *rt = console_router(cl->cs);
+    struct my_buf b;
+    my_buf_init(&b, 37008);
+    struct my_wr w = {&b, 0};
+    my_wr_u32(&w, cl->download.gen);
+    int rc = -1;
+    if (!w.err && my_enc_file_download(&b, v) == 0)
+        rc = ipc_queue(&rt->out[cl->download.owner], MY_OP_ROUTE_DOWNLOAD, req_id, &b);
+    my_buf_free(&b);
+    return rc;
 }
 
 void file_download_disconnect(struct cclient *cl)
 {
-    if (!cl->download.active) return;
-    struct my_file_download v = {.host_id=cl->download.host_id,.transfer_id=cl->c.id,.action=MY_FILE_CANCEL};
-    route_download(cl,&v,0); memset(&cl->download,0,sizeof cl->download);
+    if (!cl->download.active)
+        return;
+    struct my_file_download v = {
+        .host_id = cl->download.host_id, .transfer_id = cl->c.id, .action = MY_FILE_CANCEL};
+    route_download(cl, &v, 0);
+    memset(&cl->download, 0, sizeof cl->download);
 }
 
 int file_on_download(void *ctx, const struct my_hdr *h, const uint8_t *body)
 {
-    struct cclient *cl=ctx; struct my_file_download v;
-    if (my_dec_file_download(body,h->body_len,&v)<0 || v.action!=MY_FILE_BEGIN || !v.host_id ||
-        !v.path[0] || v.data_len || v.offset) { console_error(cl,h->req_id,MY_ERR_BAD_REQUEST,"invalid download request"); return 0; }
-    if (cl->download.active) { console_error(cl,h->req_id,MY_ERR_FULL,"download already active"); return 0; }
-    struct my_host_info host; int16_t owner; uint32_t gen; struct router *rt=console_router(cl->cs);
-    if (reg_lookup(rt->reg,v.host_id,&host,&owner,&gen)<0 || !host.online || owner<0 || owner>=SRV_MAX_WORKERS) {
-        console_error(cl,h->req_id,MY_ERR_NO_HOST,"download host is offline"); return 0;
+    struct cclient *cl = ctx;
+    struct my_file_download v;
+    if (my_dec_file_download(body, h->body_len, &v) < 0 || v.action != MY_FILE_BEGIN ||
+        !v.host_id || !v.path[0] || v.data_len || v.offset) {
+        console_error(cl, h->req_id, MY_ERR_BAD_REQUEST, "invalid download request");
+        return 0;
     }
-    cl->download=(struct file_route){.host_id=v.host_id,.gen=gen,.owner=owner,.active=1,.pending=1,.req_id=h->req_id};
-    v.transfer_id=cl->c.id; cl->download.route_id=++next_route_id;
-    if (route_download(cl,&v,cl->download.route_id)<0) { memset(&cl->download,0,sizeof cl->download); console_error(cl,h->req_id,MY_ERR_INTERNAL,"cannot route download"); }
+    if (cl->download.active) {
+        console_error(cl, h->req_id, MY_ERR_FULL, "download already active");
+        return 0;
+    }
+    struct my_host_info host;
+    int16_t owner;
+    uint32_t gen;
+    struct router *rt = console_router(cl->cs);
+    if (reg_lookup(rt->reg, v.host_id, &host, &owner, &gen) < 0 || !host.online || owner < 0 ||
+        owner >= SRV_MAX_WORKERS) {
+        console_error(cl, h->req_id, MY_ERR_NO_HOST, "download host is offline");
+        return 0;
+    }
+    cl->download = (struct file_route){.host_id = v.host_id,
+                                       .gen = gen,
+                                       .owner = owner,
+                                       .active = 1,
+                                       .pending = 1,
+                                       .req_id = h->req_id};
+    v.transfer_id = cl->c.id;
+    cl->download.route_id = ++next_route_id;
+    if (route_download(cl, &v, cl->download.route_id) < 0) {
+        memset(&cl->download, 0, sizeof cl->download);
+        console_error(cl, h->req_id, MY_ERR_INTERNAL, "cannot route download");
+    }
     return 0;
 }
 
 int file_on_download_result(void *ctx, const struct my_hdr *h, const uint8_t *body)
 {
-    struct wconn *wc=ctx; struct my_file_download v;
-    if (my_dec_file_download(body,h->body_len,&v)<0 || v.host_id!=wc->host_id) { wconn_error(wc,h->req_id,MY_ERR_PROTOCOL,"invalid download result",1); return 0; }
-    struct my_buf b; my_buf_init(&b,37008); struct my_wr w={&b,0}; my_wr_u32(&w,wc->gen); int rc=-1;
-    if (!w.err && my_enc_file_download(&b,&v)==0) rc=ipc_send(wc->w->ipc_fd,MY_OP_ROUTE_DOWNLOAD_RESULT,h->req_id,&b);
-    my_buf_free(&b); return rc;
+    struct wconn *wc = ctx;
+    struct my_file_download v;
+    if (my_dec_file_download(body, h->body_len, &v) < 0 || v.host_id != wc->host_id) {
+        wconn_error(wc, h->req_id, MY_ERR_PROTOCOL, "invalid download result", 1);
+        return 0;
+    }
+    struct my_buf b;
+    my_buf_init(&b, 37008);
+    struct my_wr w = {&b, 0};
+    my_wr_u32(&w, wc->gen);
+    int rc = -1;
+    if (!w.err && my_enc_file_download(&b, &v) == 0)
+        rc = ipc_send(wc->w->ipc_fd, MY_OP_ROUTE_DOWNLOAD_RESULT, h->req_id, &b);
+    my_buf_free(&b);
+    return rc;
 }
 
-void file_download_result(struct console *cs,int worker,const struct my_hdr *h,const uint8_t *body)
+void file_download_result(struct console *cs, int worker, const struct my_hdr *h,
+                          const uint8_t *body)
 {
-    struct my_rd r; my_rd_init(&r,body,h->body_len); uint32_t gen=my_rd_u32(&r); struct my_file_download v;
-    if (!my_rd_ok(&r) || my_dec_file_download(body+4,h->body_len-4,&v)<0) return;
-    struct cclient *cl=console_client(cs,v.transfer_id);
-    if (!cl || !cl->download.active || cl->download.owner!=worker || cl->download.gen!=gen || cl->download.route_id!=h->req_id) return;
-    struct my_buf b; my_buf_init(&b,MY_MAX_BODY);
-    if (my_enc_file_download(&b,&v)==0) console_reply(cl,MY_OP_FILE_DOWNLOAD|MY_OP_RESPONSE,cl->download.req_id,&b);
-    my_buf_free(&b); if (v.action==MY_FILE_FINISH || v.action==MY_FILE_CANCEL) memset(&cl->download,0,sizeof cl->download);
+    struct my_rd r;
+    my_rd_init(&r, body, h->body_len);
+    uint32_t gen = my_rd_u32(&r);
+    struct my_file_download v;
+    if (!my_rd_ok(&r) || my_dec_file_download(body + 4, h->body_len - 4, &v) < 0)
+        return;
+    struct cclient *cl = console_client(cs, v.transfer_id);
+    if (!cl || !cl->download.active || cl->download.owner != worker || cl->download.gen != gen ||
+        cl->download.route_id != h->req_id)
+        return;
+    struct my_buf b;
+    my_buf_init(&b, MY_MAX_BODY);
+    if (my_enc_file_download(&b, &v) == 0)
+        console_reply(cl, MY_OP_FILE_DOWNLOAD | MY_OP_RESPONSE, cl->download.req_id, &b);
+    my_buf_free(&b);
+    if (v.action == MY_FILE_FINISH || v.action == MY_FILE_CANCEL)
+        memset(&cl->download, 0, sizeof cl->download);
     console_wake(cl);
 }
 

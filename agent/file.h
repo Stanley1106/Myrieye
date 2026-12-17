@@ -44,7 +44,11 @@ int file_upload_finish(struct file_upload *upload);
  * A successfully published destination is preserved. */
 void file_upload_free(struct file_upload *upload);
 
-struct file_download { int fd; uint64_t size, offset; uint32_t crc32; };
+struct file_download {
+    int fd;
+    uint64_t size, offset;
+    uint32_t crc32;
+};
 int file_download_begin(struct file_download **out, const char *path);
 int file_download_read(struct file_download *d, uint8_t *buf, size_t cap, size_t *n,
                        uint64_t *offset, uint32_t *crc32);
