@@ -143,7 +143,7 @@ One frame per message; the socket keeps message boundaries.
 | Range | Module |
 |---|---|
 | `0x0300`–`0x03FF` | File transfer |
-| `0x0400`–`0x04FF` | Auto-update |
+| `0x0400`–`0x04FF` | Reserved (auto-update, not planned) |
 | `0x0500`–`0x05FF` | Security hardening (TLS transport requires no new opcode) |
 | `0x0600`–`0x06FF` | Groups and alerts |
 

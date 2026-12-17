@@ -33,7 +33,7 @@
 - Write and read wire fields with explicit big-endian put/get helpers. Never memcpy structs to the wire.
 - Validate every length field before allocating or copying.
 - A new opcode updates `MY_OPCODES`, `docs/PROTOCOL.md`, and adds a round-trip test in the same PR.
-- Extension modules use their reserved opcode range: 0x0300 file transfer, 0x0400 auto-update, 0x0500 security, 0x0600 groups/alerts. Each adds one handler file and one table entry.
+- Extension modules use their reserved opcode range: 0x0300 file transfer, 0x0400 reserved (auto-update, not planned), 0x0500 security, 0x0600 groups/alerts. Each adds one handler file and one table entry.
 - Update this file in the same PR as any build, layout, or workflow change.
 - When an agent repeats a mistake, add a rule here.
 
