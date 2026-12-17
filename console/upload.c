@@ -145,11 +145,8 @@ int cmd_upload(struct ctl *c, int argc, char **argv)
         rc = EXIT_CONNECT;
         goto out;
     }
-    struct my_file_upload request = {.host_id = host_id,
-                                     .action = MY_FILE_BEGIN,
-                                     .size = size,
-                                     .crc32 = crc,
-                                     .mode = mode};
+    struct my_file_upload request = {
+        .host_id = host_id, .action = MY_FILE_BEGIN, .size = size, .crc32 = crc, .mode = mode};
     memcpy(request.path, argv[path_arg + 1], strlen(argv[path_arg + 1]) + 1);
     struct my_file_result result;
     rc = upload_call(c, &request, &result);
