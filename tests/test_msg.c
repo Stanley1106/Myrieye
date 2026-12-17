@@ -308,6 +308,7 @@ static void test_file_messages(void)
                                .size = UINT64_MAX,
                                .offset = 1234,
                                .crc32 = 5678,
+                               .mode = 0755,
                                .path = "/tmp/file",
                                .data = data,
                                .data_len = sizeof data},
@@ -322,6 +323,7 @@ static void test_file_messages(void)
     T_EQ_U(b.size, a.size);
     T_EQ_U(b.offset, a.offset);
     T_EQ_U(b.crc32, a.crc32);
+    T_EQ_U(b.mode, a.mode);
     T_EQ_STR(b.path, a.path);
     T_EQ_U(b.data_len, sizeof data);
     T_EQ_MEM(b.data, data, sizeof data);

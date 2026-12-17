@@ -21,9 +21,11 @@ struct file_upload {
 
 /* Start a chunked upload to path using a temporary file in the destination
  * directory. Copy path; do not modify the destination until finish succeeds.
- * size and crc32 describe the complete file, including an empty file.
+ * size and crc32 describe the complete file, including an empty file. mode is
+ * masked to 07777 and applied to the temporary file before publication.
  * On success, *out owns the state; on failure, *out is NULL. */
-int file_upload_begin(struct file_upload **out, const char *path, uint64_t size, uint32_t crc32);
+int file_upload_begin(struct file_upload **out, const char *path, uint64_t size, uint32_t crc32,
+                      uint16_t mode);
 
 /* Validate the chunk CRC32, then append it. offset must equal the number of
  * bytes already accepted, and len must not exceed the remaining file size.

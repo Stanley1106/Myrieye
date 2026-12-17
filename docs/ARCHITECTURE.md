@@ -166,6 +166,8 @@ integration case. The `cli_upload` case exercises the user-facing command in
 `console/upload.c`, which scans the local source before sending BEGIN, chunks
 and FINISH over one ctl connection. `console/cli.c` provides shared request/reply,
 argument parsing and help helpers; `console/main.c` dispatches the commands.
+The source permission bits are carried in BEGIN and applied to the temporary file
+before publication, so executable repair scripts remain executable after upload.
 
 ## Groups and alerts flow
 

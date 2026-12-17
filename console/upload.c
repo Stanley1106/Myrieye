@@ -119,8 +119,11 @@ int cmd_upload(struct ctl *c, int argc, char **argv)
         rc = EXIT_CONNECT;
         goto out;
     }
-    struct my_file_upload request = {
-        .host_id = host_id, .action = MY_FILE_BEGIN, .size = size, .crc32 = crc};
+    struct my_file_upload request = {.host_id = host_id,
+                                     .action = MY_FILE_BEGIN,
+                                     .size = size,
+                                     .crc32 = crc,
+                                     .mode = (uint16_t)(st.st_mode & 07777u)};
     memcpy(request.path, argv[3], strlen(argv[3]) + 1);
     struct my_file_result result;
     rc = upload_call(c, &request, &result);

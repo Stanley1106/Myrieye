@@ -397,6 +397,7 @@ int my_enc_file_upload(struct my_buf *body, const struct my_file_upload *v)
     my_wr_u64(&w, v->size);
     my_wr_u64(&w, v->offset);
     my_wr_u32(&w, v->crc32);
+    my_wr_u16(&w, v->mode);
     my_wr_str(&w, v->path);
     my_wr_bytes(&w, v->data, v->data_len);
     return wr_done(&w);
@@ -411,6 +412,7 @@ int my_dec_file_upload(const uint8_t *p, size_t n, struct my_file_upload *v)
     v->size = my_rd_u64(&r);
     v->offset = my_rd_u64(&r);
     v->crc32 = my_rd_u32(&r);
+    v->mode = my_rd_u16(&r);
     my_rd_str(&r, v->path, sizeof v->path);
     v->data = my_rd_bytes(&r, &v->data_len, MY_FILE_CHUNK_MAX);
     if (v->action < MY_FILE_BEGIN || v->action > MY_FILE_CANCEL || r.off != n)
