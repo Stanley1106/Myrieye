@@ -33,6 +33,8 @@ int file_upload_write(struct file_upload *upload, uint64_t offset, const uint8_t
 
 /* Verify the received size and whole-file CRC32, close the temporary file,
  * then atomically rename it to the destination (replacing an existing file).
+ * The file is fsynced before the rename and its directory after it; if only the
+ * directory fsync fails, the destination is already replaced but -1 is returned.
  * The state remains owned by the caller on both success and failure. */
 int file_upload_finish(struct file_upload *upload);
 
