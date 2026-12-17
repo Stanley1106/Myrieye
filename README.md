@@ -79,8 +79,6 @@ Real runs on one laptop: 3 real agents plus simulated ones.
 | ![Push a script, run it](docs/media/04-file-push.gif) | ![Groups and alerts](docs/media/05-groups-alerts.gif) |
 | **Payload drop.** Upload a script and execute it as root on the host. | **Groups and alerts.** Task a group; a dead host raises an offline alert. |
 
-The MP4 versions are in [docs/media](docs/media).
-
 ## Load
 
 One WSL2 laptop, server and simulated agents on the same machine, 4 workers, 1 s heartbeat:
