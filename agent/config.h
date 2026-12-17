@@ -19,10 +19,12 @@ struct agent_config {
     int sim_n;               /* 0 = real agent */
     uint32_t duration_s, hb_ms;
     char sim_prefix[32];
+    char csv_path[256]; /* --csv: per-second simulator rows; "" = none */
     enum my_log_level level;
 };
 
-/* -H host -p port --machine-id ID --sim N --duration S --hb-ms M --sim-prefix P -v -h.
+/* -H host -p port --machine-id ID --sim N --duration S --hb-ms M --sim-prefix P --csv FILE
+ * -v -h.
  * Credentials are loaded from MYRIEYE_KEYS and TLS environment variables. Returns 0, 1 for -h
  * (usage printed), -1 on error. */
 int agent_config_parse(struct agent_config *c, int argc, char **argv);

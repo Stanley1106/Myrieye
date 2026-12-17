@@ -24,5 +24,10 @@ void stats_snapshot(struct stats *dst, struct stats *src);
 void stats_print_tick(FILE *f, struct stats *now, struct stats *prev, double t_s, double dt_s,
                       int target);
 void stats_print_summary(FILE *f, struct stats *s, double elapsed_s);
+/* Machine-readable ticks for tools/bench.sh. Rates and rtt columns cover only the interval
+ * since prev (now minus prev), so each row is that second alone; the other counts are totals. */
+void stats_csv_header(FILE *f);
+void stats_csv_row(FILE *f, struct stats *now, struct stats *prev, double t_s, double dt_s,
+                   int target);
 
 #endif

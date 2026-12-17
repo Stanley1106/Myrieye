@@ -96,3 +96,25 @@ void stats_print_summary(FILE *f, struct stats *s, double elapsed_s)
             ms(stats_percentile(s->rtt, 0.99)), ms(stats_percentile(s->rtt, 1.0)));
     fflush(f);
 }
+
+void stats_csv_header(FILE *f)
+{
+    fputs("t_s,conns,target,recv_per_s,rtt_n,rtt_p50_ms,rtt_p99_ms,rtt_max_ms,errors,conn_fail,"
+          "execs\n",
+          f);
+}
+
+void stats_csv_row(FILE *f, struct stats *now, struct stats *prev, double t_s, double dt_s,
+                   int target)
+{
+    static _Atomic uint64_t d[STATS_BUCKETS];
+    for (int i = 0; i < STATS_BUCKETS; i++)
+        atomic_store(&d[i], atomic_load(&now->rtt[i]) - atomic_load(&prev->rtt[i]));
+    double rate = dt_s > 0 ? (double)(now->recv - prev->recv) / dt_s : 0;
+    fprintf(f, "%.1f,%llu,%d,%.1f,%llu,%.3f,%.3f,%.3f,%llu,%llu,%llu\n", t_s,
+            (unsigned long long)now->active, target, rate, (unsigned long long)stats_count(d),
+            ms(stats_percentile(d, 0.50)), ms(stats_percentile(d, 0.99)),
+            ms(stats_percentile(d, 1.0)), (unsigned long long)now->errors,
+            (unsigned long long)now->conn_fail, (unsigned long long)now->execs);
+    fflush(f);
+}
