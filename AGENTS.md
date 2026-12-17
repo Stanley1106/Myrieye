@@ -38,6 +38,7 @@
 - When an agent repeats a mistake, add a rule here.
 
 ## Ask first
+- Adding a dependency. Allowed today: libc, pthread, rt, and OpenSSL (libssl, libcrypto). Python 3 (standard library only) is allowed in `tools/` and `tests/`, never in the binaries.
 - Changing the body layout of an existing opcode.
 - Changing the shared-memory layout (this must bump `layout`).
 - Touching another module's opcode range or handler files.
@@ -46,7 +47,7 @@
 ## Never
 - Push or force-push to `main`.
 - Commit `docs/superpowers/`, `*.env`, tokens, TLS private keys, host credential files, packet captures, or personal notes.
-- Add a third-party dependency, except the OpenSSL dependency introduced for standard TLS 1.3 cryptography in this security integration. Do not add a custom cryptographic protocol.
+- Write custom cryptography. TLS and hashing come from OpenSSL.
 - Use HTTP, WebSocket, or any existing application protocol.
 
 ## Gotchas
