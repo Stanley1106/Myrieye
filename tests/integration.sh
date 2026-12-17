@@ -210,7 +210,7 @@ case_sim_100_agents()
 {
     start_server -w 4 -i 1000 || return
     "$BIN/myrieye-agent" -H 127.0.0.1 -p "$PORT" --sim 100 --duration 5 \
-        --hb-ms 500 >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
+        --hb-ms 500 --csv "$TMP/sim.csv" >"$TMP/sim.out" 2>>"$TMP/agent-sim.log" &
     local sim=$! i online=0
     for i in $(seq 30); do
         online=$(ctl hosts | tail -n +2 | grep -c online)
@@ -222,6 +222,10 @@ case_sim_100_agents()
     wait "$sim"
     assert_eq "$?" 0 "simulator exit code"
     grep -q 'connections ok=100 failed=0' "$TMP/sim.out" || fail "summary: $(cat "$TMP/sim.out")"
+    head -1 "$TMP/sim.csv" | grep -q '^t_s,conns,target,' || fail "csv header"
+    [ "$(tail -n +2 "$TMP/sim.csv" | wc -l)" -ge 4 ] || fail "csv rows: $(cat "$TMP/sim.csv")"
+    tail -1 "$TMP/sim.csv" | awk -F, '$2 == 100 && $3 == 100 && $4 > 0' | grep -q . ||
+        fail "last csv row: $(tail -1 "$TMP/sim.csv")"
     stop_server
 }
 

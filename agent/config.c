@@ -8,7 +8,8 @@
 static void usage(FILE *f)
 {
     fprintf(f, "usage: myrieye-agent [-H host] [-p port] [--machine-id ID] [-v]\n"
-               "       myrieye-agent --sim N [--duration S] [--hb-ms M] [--sim-prefix P] ...\n"
+               "       myrieye-agent --sim N [--duration S] [--hb-ms M] [--sim-prefix P]\n"
+               "                     [--csv FILE] ...\n"
                "  MYRIEYE_KEYS and TLS credentials required; see docs/SECURITY.md\n");
 }
 
@@ -34,13 +35,14 @@ static int copy_opt(char *dst, size_t n, const char *src, const char *what)
 
 int agent_config_parse(struct agent_config *c, int argc, char **argv)
 {
-    enum { OPT_MID = 256, OPT_SIM, OPT_DURATION, OPT_HB, OPT_PREFIX };
+    enum { OPT_MID = 256, OPT_SIM, OPT_DURATION, OPT_HB, OPT_PREFIX, OPT_CSV };
     static const struct option longopts[] = {
         {"machine-id", required_argument, NULL, OPT_MID},
         {"sim", required_argument, NULL, OPT_SIM},
         {"duration", required_argument, NULL, OPT_DURATION},
         {"hb-ms", required_argument, NULL, OPT_HB},
         {"sim-prefix", required_argument, NULL, OPT_PREFIX},
+        {"csv", required_argument, NULL, OPT_CSV},
         {"help", no_argument, NULL, 'h'},
         {NULL, 0, NULL, 0},
     };
@@ -89,6 +91,10 @@ int agent_config_parse(struct agent_config *c, int argc, char **argv)
             break;
         case OPT_PREFIX:
             if (copy_opt(c->sim_prefix, sizeof c->sim_prefix, optarg, "sim prefix") < 0)
+                return -1;
+            break;
+        case OPT_CSV:
+            if (copy_opt(c->csv_path, sizeof c->csv_path, optarg, "csv path") < 0)
                 return -1;
             break;
         case 'v':

@@ -188,9 +188,21 @@ int sim_run(const struct agent_config *c)
     pthread_sigmask(SIG_BLOCK, &sigs, NULL);
     signal(SIGPIPE, SIG_IGN);
 
+    FILE *csv = NULL;
+    if (c->csv_path[0]) {
+        csv = fopen(c->csv_path, "w");
+        if (!csv) {
+            fprintf(stderr, "csv %s: %s\n", c->csv_path, strerror(errno));
+            return 1;
+        }
+        stats_csv_header(csv);
+    }
     struct sim_thread *ths = calloc((size_t)c->sim_n, sizeof *ths);
-    if (!ths)
+    if (!ths) {
+        if (csv)
+            fclose(csv);
         return 1;
+    }
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, SIM_STACK_SIZE);
@@ -216,6 +228,9 @@ int sim_run(const struct agent_config *c)
         stats_snapshot(&now, &sim.st);
         stats_print_tick(stdout, &now, &prev, (double)(t - start) / 1000.0,
                          (double)(t - last) / 1000.0, c->sim_n);
+        if (csv)
+            stats_csv_row(csv, &now, &prev, (double)(t - start) / 1000.0,
+                          (double)(t - last) / 1000.0, c->sim_n);
         prev = now;
         last = t;
         if (c->duration_s && t - start >= (uint64_t)c->duration_s * 1000)
@@ -226,6 +241,8 @@ int sim_run(const struct agent_config *c)
         if (ths[i].started)
             pthread_join(ths[i].tid, NULL);
     free(ths);
+    if (csv)
+        fclose(csv);
     stats_snapshot(&now, &sim.st);
     stats_print_summary(stdout, &now, (double)(my_now_ms() - start) / 1000.0);
     return now.conn_fail == 0 ? 0 : 1;
