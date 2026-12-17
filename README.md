@@ -72,16 +72,12 @@ Details: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · wire format:
 
 Real runs on one laptop: 3 real agents plus simulated ones.
 
-![Fleet tasking](docs/media/01-fleet-tasking.gif)
-
 | | |
 |---|---|
 | ![Graceful shutdown and reconnect](docs/media/02-graceful-shutdown.gif) | ![Encrypted, authenticated channel](docs/media/03-secure-channel.gif) |
 | **Shutdown and reconnect.** Ctrl-C frees the shared memory; agents come back on their own. | **Secure channel.** TLS 1.3 with a verified certificate; a forged key is refused at HELLO. |
 | ![Push a script, run it](docs/media/04-file-push.gif) | ![Groups and alerts](docs/media/05-groups-alerts.gif) |
 | **Payload drop.** Upload a script and execute it as root on the host. | **Groups and alerts.** Task a group; a dead host raises an offline alert. |
-
-![1000 agents](docs/media/06-load-1000.gif)
 
 The MP4 versions are in [docs/media](docs/media).
 
