@@ -1,31 +1,36 @@
 # Myrieye
 
-**Command and control for the machines you own.**
+**A command-and-control (C2) framework, built from scratch in C.**
 
-Myrieye is a small C2 framework rebuilt for IT operations. An agent on every endpoint calls
-home over mutually authenticated TLS 1.3. A multi-process teamserver tracks the whole fleet in
-shared memory, and an operator console sends tasks to one host, a group, or every machine at
-once. It is written in C11 with a custom binary protocol, as a network systems course final
-project.
+Myrieye has the three parts every C2 framework has: an implant (`myrieye-agent`) that calls
+home over TLS 1.3, authenticated in both directions, a multi-process teamserver (`myrieyed`) that tracks
+every implant in shared memory, and an operator console (`myrieye-ctl`) that tasks one host,
+a group, or every host at once. Everything on the wire is our own binary protocol. It is a
+network systems course final project.
 
 ![Fleet tasking](docs/media/01-fleet-tasking.gif)
 
-## Why a C2
+## What is C2
 
-An IT management tool and a C2 framework solve the same problem: thousands of long-lived
-connections, commands queued for machines that are offline, results to collect, and trust in
-both directions. Myrieye borrows the C2 architecture and points it at your own fleet.
+Command and control is the server side of malware. After a machine is compromised, the implant
+on it calls home to the attacker's server, waits for tasks, runs them and sends the results
+back, so one operator can drive hundreds of hosts. Frameworks such as Cobalt Strike, Sliver,
+Mythic and Havoc are built around this loop.
 
-| C2 concept | In Myrieye |
+We analyze malware, and a sample only ever shows the implant side. We wanted to know how the
+other side is built: how a server keeps thousands of implants connected, queues tasks for hosts
+that are offline, and makes sure only its own implants get in. So we built one.
+
+| C2 building block | In Myrieye |
 |---|---|
 | Teamserver | `myrieyed`: master + preforked workers, state in POSIX shared memory |
-| Implant / beacon | `myrieye-agent`: check-in with HELLO, heartbeat (5 s by default), auto-reconnect |
+| Implant | `myrieye-agent`: check-in with HELLO, heartbeat beacon (5 s by default), auto-reconnect |
 | Listener | TLS 1.3 on TCP `:9500`, custom 20-byte frame header with CRC32 |
 | Operator client | `myrieye-ctl`, over a local Unix socket (mode 0600) |
 | Tasking | task queue per host; tasks wait for offline hosts for up to 5 minutes |
-| Payload drop | `upload`: chunked, checksummed, atomic, runnable on arrival |
+| Payload drop | `upload`: chunked, checksummed, atomic, executable on arrival |
 | Target groups | `tag`, `exec --tag` |
-| Implant trust | per-host keys; the agent pins the teamserver's CA |
+| Implant authentication | per-host keys; the implant pins the teamserver's CA |
 | Operation log | every task state change goes to an append-only audit log |
 
 ## Architecture
@@ -68,7 +73,7 @@ Real runs on one laptop: 3 real agents plus simulated ones.
 | ![Graceful shutdown and reconnect](docs/media/02-graceful-shutdown.gif) | ![Encrypted, authenticated channel](docs/media/03-secure-channel.gif) |
 | **Shutdown and reconnect.** Ctrl-C frees the shared memory; agents come back on their own. | **Secure channel.** TLS 1.3 with a verified certificate; a forged key is refused at HELLO. |
 | ![Push a script, run it](docs/media/04-file-push.gif) | ![Groups and alerts](docs/media/05-groups-alerts.gif) |
-| **Push and run.** Upload a repair script and run it as root on the host. | **Groups and alerts.** Task a group; a dead host raises an offline alert. |
+| **Payload drop.** Upload a script and execute it as root on the host. | **Groups and alerts.** Task a group; a dead host raises an offline alert. |
 
 ![1000 agents](docs/media/06-load-1000.gif)
 
@@ -128,7 +133,7 @@ tools/bench.sh           # load test: 100, 500, 1000 agents
 |---|---|---|
 | 陳威翰 | [Stanley1106](https://github.com/Stanley1106) | Core and integration: shared library, protocol, master/worker, shared memory, task model, agent, console, CI, reviews |
 | 曹莛宥 | [TPingGai](https://github.com/TPingGai) | Security (`0x0500`): TLS 1.3 transport, per-host keys, server certificate verification |
-| 黃信誌 | [MercuryNearTheMoon](https://github.com/MercuryNearTheMoon) | File transfer (`0x0300`): chunked upload with checksums, file download (in review) |
+| 黃信誌 | [MercuryNearTheMoon](https://github.com/MercuryNearTheMoon) | File transfer (`0x0300`): chunked upload with checksums, file download |
 | 賴要宏 | [mimimaomao1117](https://github.com/mimimaomao1117) | Groups and alerts (`0x0600`), load test and report |
 
 ## Use responsibly
