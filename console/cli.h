@@ -25,5 +25,6 @@ int ctl_bad_reply(void);
 /* Return an EXIT_* code. On EXIT_OK, body borrows c->rx until the next call. */
 int ctl_call(struct ctl *c, uint16_t op, const struct my_buf *req, struct my_hdr *h,
              const uint8_t **body);
+int ctl_recv(struct ctl *c, uint32_t req_id, struct my_hdr *h, const uint8_t **body);
 
 #endif

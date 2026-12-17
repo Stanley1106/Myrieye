@@ -166,6 +166,8 @@ One frame per message; the socket keeps message boundaries.
 | `0x8300` | FILE_UPLOAD_RESULT | 32 | agent → worker; master → ctl |
 | `0x0301` | ROUTE_UPLOAD | 37008 | master → worker |
 | `0x8301` | ROUTE_UPLOAD_RESULT | 40 | worker → master |
+| `0x0302` | FILE_DOWNLOAD | 37000 | ctl → master; worker → agent; agent → worker |
+| `0x0303` | ROUTE_DOWNLOAD | 37008 | master → worker |
 
 FILE_UPLOAD body: `u32 host_id, u32 transfer_id, u8 action, u64 size,
 u64 offset, u32 crc32, u16 mode, str path, bytes data`. All fields are present in every
@@ -244,3 +246,9 @@ u16 threshold_pm, u32 for_ms, u64 started_wall_ms, u64 changed_wall_ms`
 at most 1024 per page. Active alerts come first (newest first), then the last 256 resolved
 ones (newest first). Kinds: 0 offline, 1 cpu, 2 mem, 3 disk. States: 0 PENDING, 1 FIRING,
 2 RESOLVED. `value_pm` is the last value seen; offline alerts carry 0 in both values.
+
+FILE_DOWNLOAD uses the FILE_UPLOAD body and actions. A BEGIN names the remote
+path; the agent replies with BEGIN containing size and whole-file CRC32, then
+sequential CHUNK replies and FINISH. The client writes chunks to a temporary
+file and atomically renames it after validating size and CRC32. ROUTE_DOWNLOAD
+prefixes the body with `u32 connection_generation`.
