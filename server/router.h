@@ -10,6 +10,8 @@
 #include "tasks.h"
 
 struct console;
+struct tag_store;
+struct alert_engine;
 
 /* Master-side task routing: sends tasks to the worker that owns the host's connection,
  * records every state change in the audit log, and tells the console when tasks finish. */
@@ -17,6 +19,8 @@ struct router {
     struct registry *reg;
     struct task_table *tt;
     struct console *cs;
+    struct tag_store *tags; /* groups and alerts (group_handlers.c) */
+    struct alert_engine *alerts;
     int audit_fd;
     struct ipc_out out[SRV_MAX_WORKERS]; /* per worker; the master flushes them */
 };
