@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/media/myrieye-logo.png" alt="Myrieye logo" width="200"></p>
+
 # Myrieye
 
 **A command-and-control (C2) framework, built from scratch in C.**
