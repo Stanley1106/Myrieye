@@ -10,7 +10,9 @@ every implant in shared memory, and an operator console (`myrieye-ctl`) that tas
 a group, or every host at once. Everything on the wire is our own binary protocol. It is a
 network systems course final project.
 
-![Fleet tasking](docs/media/01-fleet-tasking.gif)
+![1,016 implants checking in and taking one command](docs/media/myrieye-graph.gif)
+
+<sub>Drawn from a real run's teamserver log: every node, task and result is a real event.</sub>
 
 ## What is C2
 
@@ -69,6 +71,8 @@ Details: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · wire format:
 ## In action
 
 Real runs on one laptop: 3 real agents plus simulated ones.
+
+![Fleet tasking](docs/media/01-fleet-tasking.gif)
 
 | | |
 |---|---|
