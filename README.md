@@ -102,7 +102,8 @@ Simulated hosts answer every command with `simulated: <command>`; real agents ru
 `upload <host_id> <local_path> <remote_path>` sends a regular local file to an online
 real agent. Paths with spaces must be quoted. It validates per-chunk and whole-file
 CRC32 before atomically replacing the destination; failed transfers preserve the
-existing destination. Destination directories must already exist. Uploaded files
+existing destination. The remote path must be absolute and its directory must
+already exist. Uploaded files
 have mode 0600. Upload exit codes are 0 for success, 1 for invalid arguments, 2 for
 a server/agent error, 3 for a connection failure, and 4 for a local file failure.
 
