@@ -123,7 +123,7 @@ files.
 | Module | Scope | Opcodes | Depends on |
 |---|---|---|---|
 | File transfer | push / pull files, chunked, per-chunk and whole-file checksum | `0x0300` | — |
-| Auto-update | server pushes a new agent binary; verify, replace, restart | `0x0400` | file transfer |
+| Auto-update | not planned; range kept reserved | `0x0400` | — |
 | Security hardening | TLS transport encryption, per-host keys, agent verifies server certificate | `0x0500` | — |
 | Groups and alerts | host tags, exec by group, disk and offline alerts | `0x0600` | — |
 
