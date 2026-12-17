@@ -6,6 +6,10 @@
 - Architecture: `docs/ARCHITECTURE.md`. Wire protocol: `docs/PROTOCOL.md`.
 - File uploads: `server/file_handlers.[ch]` routes requests; `agent/file.[ch]` receives
   chunks. `tests/upload_peer.c` is built by `make integration` for the upload protocol case.
+- Groups and alerts (master only): `server/tags.[ch]` stores tags, `server/alerts.[ch]` is the
+  alert engine, `server/group_handlers.[ch]` serves them; the CLI side is `console/groups.[ch]`.
+- Load tests: `tools/bench.sh` drives the simulator and `tools/bench_plot.py` (standard library
+  only) writes the charts and report into `bench-out/`, which is not committed.
 - CLI upload logic is in `console/upload.[ch]`. Shared connection, request/reply,
   parsing and help helpers are in `console/cli.[ch]`; `console/main.c` dispatches commands.
 
@@ -19,6 +23,7 @@
 - One integration case: `tests/integration.sh <case>`
 - Format: `make format`
 - Check format: `make format-check`
+- Load test report: `tools/bench.sh` (small run: `tools/bench.sh -l "50 200" -d 10 -r 2`)
 - Install (bins, lib, systemd unit, env example): `sudo make install`, or `make install DESTDIR=/tmp/root` to stage
 - Clean leftovers after a crash: `rm -f /dev/shm/myrieye-* /tmp/myrieye-*.sock`
 

@@ -106,7 +106,7 @@ TSV: time, task id, machine id, hostname, state, exit code, duration, command.
 | Course requirement | Where it lives |
 |---|---|
 | Client multi-threaded, ≥100 concurrent connections | `myrieye-agent --sim N`: one thread per simulated agent |
-| Latency/throughput stats (bonus) | Simulator: connect and RTT histograms (p50/p95/p99/max), messages/s |
+| Latency/throughput stats (bonus) | Simulator: connect and RTT histograms (p50/p95/p99/max), messages/s, per-second CSV; `tools/bench.sh` report ([BENCHMARK.md](BENCHMARK.md)) |
 | Server multi-process (prefork / master-worker) | `myrieyed`: master + N preforked workers |
 | IPC for state sync | Shared-memory registry + robust mutex + atomics; SEQPACKET master↔worker; Unix socket for ctl |
 | Custom protocol with header + body | 20-byte header, [PROTOCOL.md](PROTOCOL.md) |
@@ -166,3 +166,29 @@ integration case. The `cli_upload` case exercises the user-facing command in
 `console/upload.c`, which scans the local source before sending BEGIN, chunks
 and FINISH over one ctl connection. `console/cli.c` provides shared request/reply,
 argument parsing and help helpers; `console/main.c` dispatches the commands.
+
+## Groups and alerts flow
+
+Both live only in the master (`server/group_handlers.c`); workers and the shared-memory
+layout are unchanged.
+
+- **Tags** (`server/tags.c`) are keyed by machine id, so they survive reconnects, host-id
+  changes and, through the tags file (`-g`, default `./myrieye-tags.tsv`), server restarts.
+  Every change rewrites the file through a temporary file and `rename`; a failed write undoes
+  the change and reports INTERNAL. The CLI resolves `--tag` to host ids with CTL_TAGS and then
+  sends an ordinary CTL_EXEC, so exec, the task table and the audit log need no tag logic.
+- **Alerts** (`server/alerts.c`) are evaluated by the master timer once per second against
+  every known host in the registry, using the metrics from the last heartbeat. Each rule has a
+  threshold and a `for` duration, following the Prometheus alert lifecycle:
+  `PENDING` when the condition first holds, `FIRING` once it has held for the duration,
+  `RESOLVED` when it clears. A pending alert that clears is dropped, which filters short
+  spikes. While a host is offline its cpu/mem/disk alerts are frozen (the values are stale)
+  and only the offline rule moves, so a host that dies does not also produce metric noise.
+  FIRING and RESOLVED are logged as `alert FIRING ...` lines; `myrieye-ctl alerts` shows the
+  active alerts and the last 256 resolved ones.
+
+Rules are set with `myrieyed -A` (repeatable): `offline=SECONDS`, `cpu|mem|disk=PERCENT:SECONDS`
+or `KIND=off`. Defaults: `offline=30 cpu=95:60 mem=90:60 disk=90:30`.
+
+Known limits: alerts are not persisted (a restart forgets them and re-evaluates), there is no
+notification channel besides the log and the CLI, and alerts are not grouped per tag.
