@@ -8,8 +8,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include "myrieye/crc32.h"
+#include "myrieye/msg.h"
 
 int file_upload_begin(struct file_upload **out, const char *path, uint64_t size, uint32_t crc32,
                       uint16_t mode)
@@ -167,3 +169,37 @@ void file_upload_free(struct file_upload *upload)
     free(upload);
     errno = saved_errno;
 }
+
+int file_download_begin(struct file_download **out, const char *path)
+{
+    if (!out || !path || path[0] != '/') { errno = EINVAL; return -1; }
+    *out = NULL;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        int e = errno ? errno : EINVAL; close(fd); errno = e; return -1;
+    }
+    struct file_download *d = calloc(1, sizeof *d);
+    if (!d) { close(fd); return -1; }
+    d->fd = fd; d->size = (uint64_t)st.st_size;
+    uint8_t buf[MY_FILE_CHUNK_MAX]; ssize_t n;
+    while ((n = read(fd, buf, sizeof buf)) > 0) d->crc32 = my_crc32(d->crc32, buf, (size_t)n);
+    if (n < 0 || lseek(fd, 0, SEEK_SET) < 0) { int e = errno; close(fd); free(d); errno = e; return -1; }
+    *out = d; return 0;
+}
+
+int file_download_read(struct file_download *d, uint8_t *buf, size_t cap, size_t *n,
+                       uint64_t *offset, uint32_t *crc32)
+{
+    if (!d || d->fd < 0 || !buf || !n || !offset || !crc32 || cap > MY_FILE_CHUNK_MAX) {
+        errno = EINVAL; return -1;
+    }
+    ssize_t got; do got = read(d->fd, buf, cap); while (got < 0 && errno == EINTR);
+    if (got < 0) return -1;
+    *offset = d->offset; *n = (size_t)got; *crc32 = my_crc32(0, buf, *n); d->offset += *n;
+    return 0;
+}
+
+void file_download_free(struct file_download *d)
+{ if (!d) return; int e = errno; if (d->fd >= 0) close(d->fd); free(d); errno = e; }

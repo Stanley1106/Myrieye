@@ -44,6 +44,12 @@ int file_upload_finish(struct file_upload *upload);
  * A successfully published destination is preserved. */
 void file_upload_free(struct file_upload *upload);
 
+struct file_download { int fd; uint64_t size, offset; uint32_t crc32; };
+int file_download_begin(struct file_download **out, const char *path);
+int file_download_read(struct file_download *d, uint8_t *buf, size_t cap, size_t *n,
+                       uint64_t *offset, uint32_t *crc32);
+void file_download_free(struct file_download *d);
+
 /* All int functions return 0 on success, or -1 with errno set on failure.
  * Wire decoding and replies belong in an agent_rx adapter in agent.c; that
  * adapter owns this state and calls free on disconnect or cancellation. */

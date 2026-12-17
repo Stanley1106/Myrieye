@@ -440,6 +440,25 @@ int my_dec_file_result(const uint8_t *p, size_t n, struct my_file_result *v)
     return rd_done(&r);
 }
 
+int my_enc_file_download(struct my_buf *body, const struct my_file_download *v)
+{
+    if (v->action < MY_FILE_BEGIN || v->action > MY_FILE_CANCEL ||
+        v->data_len > MY_FILE_CHUNK_MAX || (v->data_len && !v->data) ||
+        !memchr(v->path, 0, sizeof v->path)) { errno = EINVAL; return -1; }
+    WR(body); my_wr_u32(&w, v->host_id); my_wr_u32(&w, v->transfer_id); my_wr_u8(&w, v->action);
+    my_wr_u64(&w, v->size); my_wr_u64(&w, v->offset); my_wr_u32(&w, v->crc32);
+    my_wr_str(&w, v->path); my_wr_bytes(&w, v->data, v->data_len); return wr_done(&w);
+}
+
+int my_dec_file_download(const uint8_t *p, size_t n, struct my_file_download *v)
+{
+    RD(p, n); v->host_id = my_rd_u32(&r); v->transfer_id = my_rd_u32(&r); v->action = my_rd_u8(&r);
+    v->size = my_rd_u64(&r); v->offset = my_rd_u64(&r); v->crc32 = my_rd_u32(&r);
+    my_rd_str(&r, v->path, sizeof v->path); v->data = my_rd_bytes(&r, &v->data_len, MY_FILE_CHUNK_MAX);
+    if (v->action < MY_FILE_BEGIN || v->action > MY_FILE_CANCEL || r.off != n) r.err = EPROTO;
+    return rd_done(&r);
+}
+
 /* ---- groups and alerts ---- */
 
 int my_tag_valid(const char *tag)

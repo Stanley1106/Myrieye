@@ -37,6 +37,8 @@ struct real {
     uint32_t sess_gen; /* bumped for every session; results go only to their own session */
     struct job *jobs_head, *jobs_tail; /* FIFO, guarded by mu, signalled on cv */
     struct file_upload *upload;        /* receive thread only; cleared at session end */
+    struct file_download *download;
+    uint32_t download_id;
     uint32_t upload_id;
     uint64_t upload_deadline_ms;
     sigset_t sigs;
@@ -136,8 +138,37 @@ static int rx_upload(void *ctx, const struct my_hdr *h, const uint8_t *body)
     return rc;
 }
 
+static int rx_download(void *ctx, const struct my_hdr *h, const uint8_t *body)
+{
+    struct real *r = ctx; struct my_file_download v;
+    if (my_dec_file_download(body, h->body_len, &v) < 0 || v.host_id != r->cur->host_id || !v.transfer_id) { errno = EPROTO; return -1; }
+    if (v.action == MY_FILE_CANCEL) { if (r->download && r->download_id == v.transfer_id) { file_download_free(r->download); r->download = NULL; r->download_id = 0; } return 0; }
+    if (v.action != MY_FILE_BEGIN || r->download) { errno = EPROTO; return -1; }
+    if (file_download_begin(&r->download, v.path) < 0) {
+        struct my_file_download e = {.host_id=v.host_id,.transfer_id=v.transfer_id,.action=MY_FILE_CANCEL};
+        struct my_buf b; my_buf_init(&b, 64); my_enc_file_download(&b, &e);
+        int rc=session_send(r->cur, MY_OP_FILE_DOWNLOAD, h->req_id, &b); my_buf_free(&b); return rc;
+    }
+    r->download_id = v.transfer_id;
+    uint8_t buf[MY_FILE_CHUNK_MAX]; size_t n; uint64_t off; uint32_t crc;
+    struct my_file_download out = {.host_id=v.host_id,.transfer_id=v.transfer_id,.action=MY_FILE_BEGIN,
+                                   .size=r->download->size,.crc32=r->download->crc32};
+    struct my_buf b; my_buf_init(&b, MY_MAX_BODY); my_enc_file_download(&b, &out);
+    if (session_send(r->cur, MY_OP_FILE_DOWNLOAD, h->req_id, &b) < 0) { my_buf_free(&b); file_download_free(r->download); r->download=NULL; return -1; }
+    for (;;) {
+        if (file_download_read(r->download, buf, sizeof buf, &n, &off, &crc) < 0) break;
+        out = (struct my_file_download){.host_id=v.host_id,.transfer_id=v.transfer_id,.action=n ? MY_FILE_CHUNK : MY_FILE_FINISH,
+                                        .offset=off,.crc32=crc,.data=buf,.data_len=(uint32_t)n};
+        my_buf_clear(&b); my_enc_file_download(&b, &out);
+        if (session_send(r->cur, MY_OP_FILE_DOWNLOAD, h->req_id, &b) < 0) break;
+        if (!n) break;
+    }
+    my_buf_free(&b); file_download_free(r->download); r->download=NULL; r->download_id=0; return 0;
+}
+
 static const struct my_handler agent_rx[] = {
     {MY_OP_FILE_UPLOAD, rx_upload},
+    {MY_OP_FILE_DOWNLOAD, rx_download},
     {MY_OP_HEARTBEAT_ACK, rx_heartbeat_ack},
     {MY_OP_ERROR, rx_error},
     {MY_OP_EXEC, rx_exec},
