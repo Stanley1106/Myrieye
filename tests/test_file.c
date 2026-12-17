@@ -21,6 +21,13 @@ static void test_upload(void)
     T_ASSERT(!u);
     T_EQ_I(file_upload_begin(&u, "", 0, 0), -1);
     T_EQ_I(file_upload_begin(&u, "/tmp/", 0, 0), -1);
+    /* Relative paths would resolve against the agent's cwd ("/" under systemd). */
+    T_EQ_I(file_upload_begin(&u, "a.sh", 0, 0), -1);
+    T_EQ_I(errno, EINVAL);
+    T_ASSERT(!u);
+    T_EQ_I(file_upload_begin(&u, "tmp/a.sh", 0, 0), -1);
+    T_EQ_I(errno, EINVAL);
+    T_ASSERT(!u);
     const uint8_t data[] = {0, 1, 2, 255, 4};
     uint32_t crc = my_crc32(0, data, sizeof data);
     T_EQ_I(file_upload_begin(&u, path, sizeof data, crc), 0);

@@ -17,7 +17,8 @@ int file_upload_begin(struct file_upload **out, const char *path, uint64_t size,
         return -1;
     }
     *out = NULL;
-    if (!path || !path[0]) {
+    /* Only absolute paths: a relative one would resolve against the agent's cwd. */
+    if (!path || path[0] != '/') {
         errno = EINVAL;
         return -1;
     }
