@@ -124,6 +124,15 @@ struct my_file_result {
     uint32_t host_id, transfer_id;
     uint16_t code; /* 0 on success, otherwise enum my_err */
 };
+struct my_file_download {
+    uint32_t host_id, transfer_id;
+    uint8_t action;
+    uint64_t size, offset;
+    uint32_t crc32;
+    char path[MY_FILE_PATH_MAX];
+    const uint8_t *data;
+    uint32_t data_len;
+};
 
 /* Groups and alerts (0x0600 range). A tag is 1..MY_TAG_LEN-1 of [A-Za-z0-9_.-]. */
 #define MY_TAG_LEN 24
@@ -163,6 +172,7 @@ struct my_alert_info {
     int my_dec_##name(const uint8_t *p, size_t n, type *v);
 MY_MSG_DECL(file_upload, struct my_file_upload)
 MY_MSG_DECL(file_result, struct my_file_result)
+MY_MSG_DECL(file_download, struct my_file_download)
 MY_MSG_DECL(hello, struct my_hello)
 MY_MSG_DECL(hello_ack, struct my_hello_ack)
 MY_MSG_DECL(metrics, struct my_metrics)
