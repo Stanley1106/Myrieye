@@ -365,6 +365,127 @@ static void test_file_messages(void)
     my_buf_free(&buf);
 }
 
+static void test_msg_tag_validation(void)
+{
+    T_ASSERT(my_tag_valid("lab"));
+    T_ASSERT(my_tag_valid("floor-2.room_A"));
+    T_ASSERT(!my_tag_valid(""));
+    T_ASSERT(!my_tag_valid("has space"));
+    T_ASSERT(!my_tag_valid("tab\t"));
+    T_ASSERT(!my_tag_valid("abcdefghijklmnopqrstuvwx")); /* 24 chars: one too many */
+    T_ASSERT(my_tag_valid("abcdefghijklmnopqrstuvw"));
+}
+
+static void test_msg_ctl_tag_roundtrip(void)
+{
+    struct my_ctl_tag a = {.action = MY_TAG_DEL, .host_id = 42}, b;
+    strcpy(a.tag, "lab");
+    ENC_DEC(my_enc_ctl_tag, my_dec_ctl_tag, &a, &b);
+    T_EQ_U(b.action, MY_TAG_DEL);
+    T_EQ_U(b.host_id, 42u);
+    T_EQ_STR(b.tag, "lab");
+}
+
+static void test_msg_ctl_tag_rejects_bad_input(void)
+{
+    struct my_ctl_tag a = {.action = 9, .host_id = 1}, b;
+    struct my_buf buf;
+    strcpy(a.tag, "lab");
+    my_buf_init(&buf, MY_MAX_BODY);
+    T_EQ_I(my_enc_ctl_tag(&buf, &a), 0);
+    T_EQ_I(my_dec_ctl_tag(my_buf_ptr(&buf), buf.len, &b), -1); /* unknown action */
+    my_buf_clear(&buf);
+    a.action = MY_TAG_ADD;
+    strcpy(a.tag, "bad tag");
+    T_EQ_I(my_enc_ctl_tag(&buf, &a), 0);
+    T_EQ_I(my_dec_ctl_tag(my_buf_ptr(&buf), buf.len, &b), -1); /* invalid characters */
+    my_buf_free(&buf);
+}
+
+static void test_msg_tag_page_roundtrip(void)
+{
+    struct my_host_tags h[2], g;
+    struct my_buf buf;
+    struct my_rd r;
+    uint32_t total, n;
+    memset(h, 0, sizeof h);
+    h[0].host_id = 3;
+    h[0].n = 2;
+    strcpy(h[0].tags[0], "lab");
+    strcpy(h[0].tags[1], "linux");
+    h[1].host_id = 9;
+    my_buf_init(&buf, MY_MAX_BODY);
+    T_EQ_I(my_enc_tag_page(&buf, 5, h, 2), 0);
+    my_rd_init(&r, my_buf_ptr(&buf), buf.len);
+    T_EQ_I(my_dec_tag_page_hdr(&r, &total, &n), 0);
+    T_EQ_U(total, 5u);
+    T_EQ_U(n, 2u);
+    T_EQ_I(my_dec_host_tags_rd(&r, &g), 0);
+    T_EQ_U(g.host_id, 3u);
+    T_EQ_U(g.n, 2u);
+    T_EQ_STR(g.tags[0], "lab");
+    T_EQ_STR(g.tags[1], "linux");
+    T_EQ_I(my_dec_host_tags_rd(&r, &g), 0);
+    T_EQ_U(g.host_id, 9u);
+    T_EQ_U(g.n, 0u);
+    T_ASSERT(r.off == r.len);
+    my_buf_free(&buf);
+}
+
+static void test_msg_host_tags_too_many_rejected(void)
+{
+    struct my_buf buf;
+    struct my_wr w;
+    struct my_rd r;
+    struct my_host_tags g;
+    my_buf_init(&buf, MY_MAX_BODY);
+    w = (struct my_wr){&buf, 0};
+    my_wr_u32(&w, 1);
+    my_wr_u8(&w, MY_TAGS_PER_HOST + 1);
+    for (int i = 0; i <= MY_TAGS_PER_HOST; i++)
+        my_wr_str(&w, "t");
+    my_rd_init(&r, my_buf_ptr(&buf), buf.len);
+    T_EQ_I(my_dec_host_tags_rd(&r, &g), -1);
+    my_buf_free(&buf);
+}
+
+static void test_msg_alert_list_roundtrip(void)
+{
+    struct my_alert_info a = {.alert_id = 7,
+                              .host_id = 2,
+                              .kind = MY_ALERT_DISK,
+                              .state = MY_ALERT_FIRING,
+                              .value_pm = 951,
+                              .threshold_pm = 900,
+                              .for_ms = 30000,
+                              .started_wall_ms = 1000,
+                              .changed_wall_ms = 31000},
+                         b;
+    struct my_buf buf;
+    struct my_rd r;
+    uint32_t total, n;
+    strcpy(a.hostname, "pc-01");
+    my_buf_init(&buf, MY_MAX_BODY);
+    T_EQ_I(my_enc_alert_list(&buf, 1, &a, 1), 0);
+    my_rd_init(&r, my_buf_ptr(&buf), buf.len);
+    T_EQ_I(my_dec_alert_list_hdr(&r, &total, &n), 0);
+    T_EQ_U(n, 1u);
+    T_EQ_I(my_dec_alert_info_rd(&r, &b), 0);
+    T_EQ_U(b.alert_id, 7u);
+    T_EQ_U(b.host_id, 2u);
+    T_EQ_STR(b.hostname, "pc-01");
+    T_EQ_U(b.kind, MY_ALERT_DISK);
+    T_EQ_U(b.state, MY_ALERT_FIRING);
+    T_EQ_U(b.value_pm, 951u);
+    T_EQ_U(b.threshold_pm, 900u);
+    T_EQ_U(b.for_ms, 30000u);
+    T_EQ_U(b.started_wall_ms, 1000u);
+    T_EQ_U(b.changed_wall_ms, 31000u);
+    T_EQ_STR(my_alert_kind_name(MY_ALERT_DISK), "disk");
+    T_EQ_STR(my_alert_state_name(MY_ALERT_RESOLVED), "RESOLVED");
+    my_buf_free(&buf);
+}
+
 int main(void)
 {
     T_RUN(test_file_messages);
@@ -385,5 +506,11 @@ int main(void)
     T_RUN(test_msg_task_info_roundtrip);
     T_RUN(test_msg_task_list_roundtrip);
     T_RUN(test_msg_truncated_body_rejected);
+    T_RUN(test_msg_tag_validation);
+    T_RUN(test_msg_ctl_tag_roundtrip);
+    T_RUN(test_msg_ctl_tag_rejects_bad_input);
+    T_RUN(test_msg_tag_page_roundtrip);
+    T_RUN(test_msg_host_tags_too_many_rejected);
+    T_RUN(test_msg_alert_list_roundtrip);
     T_DONE();
 }

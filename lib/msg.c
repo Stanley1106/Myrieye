@@ -437,3 +437,130 @@ int my_dec_file_result(const uint8_t *p, size_t n, struct my_file_result *v)
         r.err = EPROTO;
     return rd_done(&r);
 }
+
+/* ---- groups and alerts ---- */
+
+int my_tag_valid(const char *tag)
+{
+    size_t n = 0;
+    for (; tag[n]; n++) {
+        char c = tag[n];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                 c == '_' || c == '.' || c == '-';
+        if (!ok || n + 1 >= MY_TAG_LEN)
+            return 0;
+    }
+    return n > 0;
+}
+
+const char *my_alert_kind_name(uint8_t k)
+{
+    static const char *const names[] = {"offline", "cpu", "mem", "disk"};
+    return k < sizeof names / sizeof names[0] ? names[k] : "unknown";
+}
+
+const char *my_alert_state_name(uint8_t s)
+{
+    static const char *const names[] = {"PENDING", "FIRING", "RESOLVED"};
+    return s < sizeof names / sizeof names[0] ? names[s] : "UNKNOWN";
+}
+
+int my_enc_ctl_tag(struct my_buf *body, const struct my_ctl_tag *v)
+{
+    WR(body);
+    my_wr_u8(&w, v->action);
+    my_wr_u32(&w, v->host_id);
+    my_wr_str(&w, v->tag);
+    return wr_done(&w);
+}
+
+int my_dec_ctl_tag(const uint8_t *p, size_t n, struct my_ctl_tag *v)
+{
+    RD(p, n);
+    v->action = my_rd_u8(&r);
+    v->host_id = my_rd_u32(&r);
+    my_rd_str(&r, v->tag, sizeof v->tag);
+    if (!r.err && ((v->action != MY_TAG_ADD && v->action != MY_TAG_DEL) || !my_tag_valid(v->tag)))
+        r.err = EPROTO;
+    if (!r.err && r.off != r.len)
+        r.err = EPROTO;
+    return rd_done(&r);
+}
+
+int my_enc_tag_page(struct my_buf *body, uint32_t total, const struct my_host_tags *v, uint32_t n)
+{
+    WR(body);
+    my_wr_u32(&w, total);
+    my_wr_u32(&w, n);
+    for (uint32_t i = 0; i < n; i++) {
+        my_wr_u32(&w, v[i].host_id);
+        my_wr_u8(&w, v[i].n);
+        for (uint8_t k = 0; k < v[i].n && k < MY_TAGS_PER_HOST; k++)
+            my_wr_str(&w, v[i].tags[k]);
+    }
+    return wr_done(&w);
+}
+
+int my_dec_tag_page_hdr(struct my_rd *r, uint32_t *total, uint32_t *n)
+{
+    return dec_list_hdr(r, total, n, MY_HOST_PAGE);
+}
+
+int my_dec_host_tags_rd(struct my_rd *r, struct my_host_tags *v)
+{
+    memset(v, 0, sizeof *v);
+    v->host_id = my_rd_u32(r);
+    v->n = my_rd_u8(r);
+    if (!r->err && v->n > MY_TAGS_PER_HOST)
+        r->err = EPROTO;
+    for (uint8_t k = 0; !r->err && k < v->n; k++) {
+        my_rd_str(r, v->tags[k], sizeof v->tags[k]);
+        if (!r->err && !my_tag_valid(v->tags[k]))
+            r->err = EPROTO;
+    }
+    return rd_done(r);
+}
+
+int my_enc_alert_list(struct my_buf *body, uint32_t total, const struct my_alert_info *v,
+                      uint32_t n)
+{
+    WR(body);
+    my_wr_u32(&w, total);
+    my_wr_u32(&w, n);
+    for (uint32_t i = 0; i < n; i++) {
+        my_wr_u32(&w, v[i].alert_id);
+        my_wr_u32(&w, v[i].host_id);
+        my_wr_str(&w, v[i].hostname);
+        my_wr_u8(&w, v[i].kind);
+        my_wr_u8(&w, v[i].state);
+        my_wr_u16(&w, v[i].value_pm);
+        my_wr_u16(&w, v[i].threshold_pm);
+        my_wr_u32(&w, v[i].for_ms);
+        my_wr_u64(&w, v[i].started_wall_ms);
+        my_wr_u64(&w, v[i].changed_wall_ms);
+    }
+    return wr_done(&w);
+}
+
+int my_dec_alert_list_hdr(struct my_rd *r, uint32_t *total, uint32_t *n)
+{
+    return dec_list_hdr(r, total, n, MY_ALERT_PAGE);
+}
+
+int my_dec_alert_info_rd(struct my_rd *r, struct my_alert_info *v)
+{
+    memset(v, 0, sizeof *v);
+    v->alert_id = my_rd_u32(r);
+    v->host_id = my_rd_u32(r);
+    my_rd_str(r, v->hostname, sizeof v->hostname);
+    v->kind = my_rd_u8(r);
+    v->state = my_rd_u8(r);
+    v->value_pm = my_rd_u16(r);
+    v->threshold_pm = my_rd_u16(r);
+    v->for_ms = my_rd_u32(r);
+    v->started_wall_ms = my_rd_u64(r);
+    v->changed_wall_ms = my_rd_u64(r);
+    if (!r->err && (v->kind >= MY_ALERT_KINDS || v->state > MY_ALERT_RESOLVED))
+        r->err = EPROTO;
+    return rd_done(r);
+}
