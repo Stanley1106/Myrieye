@@ -21,3 +21,4 @@ pki-*/
 *.pcapng
 hosts.tsv
 sim.tsv
+myrieye-tags.tsv

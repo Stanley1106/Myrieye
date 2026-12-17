@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "group_handlers.h"
 #include "myrieye/clock.h"
 #include "myrieye/log.h"
 #include "myrieye/msg.h"
@@ -474,8 +475,11 @@ static int on_task(void *ctx, const struct my_hdr *h, const uint8_t *body)
 }
 
 const struct my_handler console_handlers[] = {
-    {MY_OP_FILE_UPLOAD, file_on_upload}, {MY_OP_CTL_HOSTS, on_hosts}, {MY_OP_CTL_EXEC, on_exec},
-    {MY_OP_CTL_STATS, on_stats},         {MY_OP_CTL_TASKS, on_tasks}, {MY_OP_CTL_TASK, on_task},
+    {MY_OP_FILE_UPLOAD, file_on_upload}, {MY_OP_CTL_HOSTS, on_hosts},
+    {MY_OP_CTL_EXEC, on_exec},           {MY_OP_CTL_STATS, on_stats},
+    {MY_OP_CTL_TASKS, on_tasks},         {MY_OP_CTL_TASK, on_task},
+    {MY_OP_CTL_TAG, group_on_tag},       {MY_OP_CTL_TAGS, group_on_tags},
+    {MY_OP_CTL_ALERTS, group_on_alerts},
 };
 const size_t console_handlers_len = sizeof console_handlers / sizeof console_handlers[0];
 

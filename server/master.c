@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "audit.h"
+#include "group_handlers.h"
 #include "console.h"
 #include "ipc.h"
 #include "myrieye/clock.h"
@@ -204,6 +205,7 @@ static void on_event(struct master *m, void *ptr, uint32_t events)
         if (read(m->timerfd, &ticks, sizeof ticks) > 0) {
             tt_tick(m->tt, my_now_ms());
             console_upload_tick(m->cs, my_now_ms());
+            groups_tick(&m->rt, my_now_ms(), my_wall_ms());
             respawn_due(m);
         }
     } else if (ptr == &tag_console) {
@@ -337,6 +339,10 @@ static int setup(struct master *m)
         return -1;
     }
     m->rt.reg = &m->reg;
+    if (groups_init(&m->rt, m->cfg->tags_path, m->cfg->alert_rules) < 0) {
+        MY_ERROR("groups: %s", strerror(errno));
+        return -1;
+    }
     m->tt = m->rt.tt = tt_new(router_on_task_change, &m->rt);
     m->cs = m->rt.cs = m->tt ? console_new(&m->rt, m->epfd) : NULL;
     if (!m->cs)
@@ -360,6 +366,7 @@ static void cleanup(struct master *m)
     console_free(m->cs);
     m->rt.cs = NULL;
     tt_free(m->tt);
+    groups_free(&m->rt);
     for (int i = 0; i < SRV_MAX_WORKERS; i++)
         ipc_out_reset(&m->rt.out[i]);
     if (m->rt.audit_fd >= 0)

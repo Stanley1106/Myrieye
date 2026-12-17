@@ -9,7 +9,9 @@
 static void usage(FILE *f)
 {
     fprintf(f, "usage: myrieyed [-b addr] [-p port] [-w workers] [-s sock] [-n shm] [-a audit]\n"
-               "                [-i heartbeat_ms] [-v]\n"
+               "                [-g tags_file] [-A rule]... [-i heartbeat_ms] [-v]\n"
+               "  rules: offline=SECONDS, cpu|mem|disk=PERCENT:SECONDS, or KIND=off\n"
+               "         defaults offline=30 cpu=95:60 mem=90:60 disk=90:30\n"
                "  MYRIEYE_KEYS and TLS credentials required; see docs/SECURITY.md\n");
 }
 
@@ -43,13 +45,15 @@ int srv_config_parse(struct srv_config *c, int argc, char **argv)
     snprintf(c->sock_path, sizeof c->sock_path, "/tmp/myrieye-%u.sock", (unsigned)getuid());
     snprintf(c->shm_name, sizeof c->shm_name, "/myrieye-%u", (unsigned)getuid());
     strcpy(c->audit_path, "./myrieye-audit.log");
+    strcpy(c->tags_path, "./myrieye-tags.tsv");
+    alert_rules_default(c->alert_rules);
     c->hb_interval_ms = SRV_DEFAULT_HB_MS;
     c->level = MY_LOG_INFO;
     c->keys_path = getenv("MYRIEYE_KEYS");
 
     optind = 1;
     int opt;
-    while ((opt = getopt(argc, argv, "b:p:w:s:n:a:t:i:vh")) != -1) {
+    while ((opt = getopt(argc, argv, "b:p:w:s:n:a:g:A:t:i:vh")) != -1) {
         switch (opt) {
         case 'b':
             if (copy_opt(c->bind, sizeof c->bind, optarg, "bind address") < 0)
@@ -76,6 +80,16 @@ int srv_config_parse(struct srv_config *c, int argc, char **argv)
         case 'a':
             if (copy_opt(c->audit_path, sizeof c->audit_path, optarg, "audit path") < 0)
                 return -1;
+            break;
+        case 'g':
+            if (copy_opt(c->tags_path, sizeof c->tags_path, optarg, "tags path") < 0)
+                return -1;
+            break;
+        case 'A':
+            if (alert_rule_parse(c->alert_rules, optarg) < 0) {
+                fprintf(stderr, "myrieyed: bad alert rule \"%s\"\n", optarg);
+                return -1;
+            }
             break;
         case 't':
             fprintf(stderr, "shared token removed; configure MYRIEYE_KEYS\n");
