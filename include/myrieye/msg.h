@@ -124,6 +124,37 @@ struct my_file_result {
     uint16_t code; /* 0 on success, otherwise enum my_err */
 };
 
+/* Groups and alerts (0x0600 range). A tag is 1..MY_TAG_LEN-1 of [A-Za-z0-9_.-]. */
+#define MY_TAG_LEN 24
+#define MY_TAGS_PER_HOST 8
+#define MY_ALERT_PAGE 1024
+
+enum my_tag_action { MY_TAG_ADD = 1, MY_TAG_DEL };
+struct my_ctl_tag {
+    uint8_t action;
+    uint32_t host_id;
+    char tag[MY_TAG_LEN];
+};
+struct my_host_tags {
+    uint32_t host_id;
+    uint8_t n;
+    char tags[MY_TAGS_PER_HOST][MY_TAG_LEN];
+};
+int my_tag_valid(const char *tag); /* 1 or 0 */
+
+enum my_alert_kind { MY_ALERT_OFFLINE, MY_ALERT_CPU, MY_ALERT_MEM, MY_ALERT_DISK, MY_ALERT_KINDS };
+enum my_alert_state { MY_ALERT_PENDING, MY_ALERT_FIRING, MY_ALERT_RESOLVED };
+const char *my_alert_kind_name(uint8_t k);  /* "offline", "cpu", "mem", "disk" */
+const char *my_alert_state_name(uint8_t s); /* "PENDING", "FIRING", "RESOLVED" */
+struct my_alert_info {
+    uint32_t alert_id, host_id;
+    char hostname[MY_STR];
+    uint8_t kind, state;
+    uint16_t value_pm, threshold_pm; /* per-mille; 0 for offline */
+    uint32_t for_ms;
+    uint64_t started_wall_ms, changed_wall_ms;
+};
+
 /* my_enc_* append to body: 0 / -1 (errno). my_dec_*: 0 / -1 (errno EPROTO).
  * Decoded borrowed pointers (out) point into the input bytes. */
 #define MY_MSG_DECL(name, type)                                                                    \
@@ -141,6 +172,7 @@ MY_MSG_DECL(stats, struct my_stats)
 MY_MSG_DECL(ctl_exec, struct my_ctl_exec)
 MY_MSG_DECL(page_req, struct my_page_req)
 MY_MSG_DECL(task_info, struct my_task_info)
+MY_MSG_DECL(ctl_tag, struct my_ctl_tag)
 #undef MY_MSG_DECL
 
 /* Lists: u32 total, u32 n, then n records. */
@@ -150,5 +182,12 @@ int my_dec_host_info_rd(struct my_rd *r, struct my_host_info *v);
 int my_enc_task_list(struct my_buf *body, uint32_t total, const struct my_task_info *v, uint32_t n);
 int my_dec_task_list_hdr(struct my_rd *r, uint32_t *total, uint32_t *n);
 int my_dec_task_info_rd(struct my_rd *r, struct my_task_info *v);
+int my_enc_tag_page(struct my_buf *body, uint32_t total, const struct my_host_tags *v, uint32_t n);
+int my_dec_tag_page_hdr(struct my_rd *r, uint32_t *total, uint32_t *n);
+int my_dec_host_tags_rd(struct my_rd *r, struct my_host_tags *v);
+int my_enc_alert_list(struct my_buf *body, uint32_t total, const struct my_alert_info *v,
+                      uint32_t n);
+int my_dec_alert_list_hdr(struct my_rd *r, uint32_t *total, uint32_t *n);
+int my_dec_alert_info_rd(struct my_rd *r, struct my_alert_info *v);
 
 #endif

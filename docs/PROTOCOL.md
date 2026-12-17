@@ -206,3 +206,35 @@ The CLI command is `myrieye-ctl upload <host_id> <local_path> <remote_path>`.
 It scans the source for size and CRC32 before BEGIN, then sends chunks on the
 same connection. The source must be a regular file; a changed size or checksum
 during the second read aborts publication. Disconnect cancels incomplete uploads.
+
+## Groups and alerts (0x0600 range)
+
+| Opcode | Name | Maximum body | Direction |
+|---|---|---|---|
+| `0x0601` | CTL_TAG | 40 | ctl → master |
+| `0x8601` | CTL_TAG_RESP | 0 | master → ctl |
+| `0x0602` | CTL_TAGS | 8 | ctl → master |
+| `0x8602` | CTL_TAGS_RESP | 1 MiB | master → ctl |
+| `0x0603` | CTL_ALERTS | 8 | ctl → master |
+| `0x8603` | CTL_ALERTS_RESP | 1 MiB | master → ctl |
+
+A tag is 1 to 23 characters of `[A-Za-z0-9_.-]`. A host has at most 8 tags.
+Tags belong to the host's machine id, so they survive reconnects and slot reuse.
+
+CTL_TAG body: `u8 action, u32 host_id, str tag`. Action 1 adds the tag, 2 removes it.
+No trailing bytes are accepted. Errors: NO_HOST for an unknown host, FULL when the host
+already has 8 tags, BAD_REQUEST when removing a tag the host does not have.
+
+CTL_TAGS body: the paged request `u32 offset, u32 filter_host_id` (filter is unused, send 0).
+The reply is `u32 total, u32 n`, then n records `u32 host_id, u8 k, k × str tag`, one per
+known host in host id order, at most 1024 per page.
+
+CTL_ALERTS body: the paged request `u32 offset, u32 filter_host_id` (0 = all hosts). The
+reply is `u32 total, u32 n`, then n records:
+
+`u32 alert_id, u32 host_id, str hostname, u8 kind, u8 state, u16 value_pm,
+u16 threshold_pm, u32 for_ms, u64 started_wall_ms, u64 changed_wall_ms`
+
+at most 1024 per page. Active alerts come first (newest first), then the last 256 resolved
+ones (newest first). Kinds: 0 offline, 1 cpu, 2 mem, 3 disk. States: 0 PENDING, 1 FIRING,
+2 RESOLVED. `value_pm` is the last value seen; offline alerts carry 0 in both values.
