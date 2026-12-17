@@ -128,7 +128,8 @@ for N in $LEVELS; do
 
     # Server footprint (master plus workers) near the end of the run.
     rss=$(ps -o rss= -g "$SRV_PID" | awk '{s += $1} END {print s + 0}')
-    cpu=$(ps -o cputimes= -g "$SRV_PID" 2>/dev/null | awk '{s += $1} END {print s + 0}')
+    cpu=$(for p in $(ps -o pid= -g "$SRV_PID"); do cat "/proc/$p/stat" 2>/dev/null; done |
+        awk -v hz="$(getconf CLK_TCK)" '{sub(/^.*\) /, ""); s += $12 + $13} END {printf "%.2f", s / hz}')
     wait "$SIM_PID"
     SIM_PID=
     kill -INT -- "-$SRV_PID" 2>/dev/null
