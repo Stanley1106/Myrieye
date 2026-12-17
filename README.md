@@ -103,8 +103,8 @@ Simulated hosts answer every command with `simulated: <command>`; real agents ru
 real agent. Paths with spaces must be quoted. It validates per-chunk and whole-file
 CRC32 before atomically replacing the destination; failed transfers preserve the
 existing destination. The remote path must be absolute and its directory must
-already exist. Uploaded files
-have mode 0600. Upload exit codes are 0 for success, 1 for invalid arguments, 2 for
+already exist. Uploaded files preserve the source permission bits. Upload exit
+codes are 0 for success, 1 for invalid arguments, 2 for
 a server/agent error, 3 for a connection failure, and 4 for a local file failure.
 
 Groups and alerts: `tag`/`untag <host_id> <tag>` put hosts in groups, `tags [tag]` lists them,

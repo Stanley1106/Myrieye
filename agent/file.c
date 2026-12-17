@@ -6,11 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "myrieye/crc32.h"
 
-int file_upload_begin(struct file_upload **out, const char *path, uint64_t size, uint32_t crc32)
+int file_upload_begin(struct file_upload **out, const char *path, uint64_t size, uint32_t crc32,
+                      uint16_t mode)
 {
     if (!out) {
         errno = EINVAL;
@@ -55,13 +57,18 @@ int file_upload_begin(struct file_upload **out, const char *path, uint64_t size,
     upload->fd = mkostemp(upload->temp_path, O_CLOEXEC);
     if (upload->fd < 0)
         goto fail;
+    if (fchmod(upload->fd, mode & 07777u) < 0)
+        goto fail;
 
     *out = upload;
     return 0;
 
 fail:;
     int saved_errno = errno;
-    /* No fallible operations follow successful file creation. */
+    if (upload->fd >= 0) {
+        close(upload->fd);
+        unlink(upload->temp_path);
+    }
     free(upload->temp_path);
     free(upload->path);
     free(upload);

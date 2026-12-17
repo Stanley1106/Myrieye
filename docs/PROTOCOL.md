@@ -168,12 +168,13 @@ One frame per message; the socket keeps message boundaries.
 | `0x8301` | ROUTE_UPLOAD_RESULT | 40 | worker → master |
 
 FILE_UPLOAD body: `u32 host_id, u32 transfer_id, u8 action, u64 size,
-u64 offset, u32 crc32, str path, bytes data`. All fields are present in every
+u64 offset, u32 crc32, u16 mode, str path, bytes data`. All fields are present in every
 request. Path is at most 4095 bytes, without embedded NUL; data is at most
 32768 bytes. No trailing body bytes are accepted. Actions:
 
-- 1 BEGIN: destination path, complete file size and IEEE CRC32; offset and data
-  are empty/zero. Empty files have size and checksum zero.
+- 1 BEGIN: destination path, complete file size, IEEE CRC32, and the source's
+  permission bits (`mode & 07777`); offset and data are empty/zero. Empty files
+  have size and checksum zero.
 - 2 CHUNK: sequential offset, chunk CRC32 and data; path and size are empty/zero.
 - 3 FINISH: validate size and complete-file CRC32, then publish the temporary
   file by atomic rename, replacing the destination. Other action fields are zero.
@@ -201,7 +202,8 @@ operation, or at agent session end. The agent also expires idle uploads after 30
 seconds, checked as frames arrive; connection receive timeouts cover a silent
 server. Cancellation is best effort over IPC; agent expiry cleans up if cancellation
 cannot be queued. No resume is supported. Temporary files use mode 0600 and
-close-on-exec descriptors. FINISH fsyncs the file before the rename and the
+close-on-exec descriptors; the published file receives the BEGIN mode bits.
+FINISH fsyncs the file before the rename and the
 parent directory after it, so a finished upload survives a power loss.
 The CLI command is `myrieye-ctl upload <host_id> <local_path> <remote_path>`.
 It scans the source for size and CRC32 before BEGIN, then sends chunks on the

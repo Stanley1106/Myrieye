@@ -115,6 +115,7 @@ struct my_file_upload {
     uint8_t action;
     uint64_t size, offset;
     uint32_t crc32;
+    uint16_t mode; /* permission bits; meaningful for BEGIN */
     char path[MY_FILE_PATH_MAX];
     const uint8_t *data; /* borrowed */
     uint32_t data_len;

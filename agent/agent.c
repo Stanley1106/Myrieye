@@ -101,7 +101,7 @@ static int rx_upload(void *ctx, const struct my_hdr *h, const uint8_t *body)
         if (r->upload) {
             result.code = MY_ERR_FULL;
         } else {
-            rc = file_upload_begin(&r->upload, v.path, v.size, v.crc32);
+            rc = file_upload_begin(&r->upload, v.path, v.size, v.crc32, v.mode);
             if (rc == 0)
                 r->upload_id = v.transfer_id;
         }

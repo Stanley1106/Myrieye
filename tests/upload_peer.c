@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "myrieye/crc32.h"
@@ -46,7 +47,8 @@ int main(int argc, char **argv)
     struct my_file_upload v = {.host_id = 1,
                                .action = MY_FILE_BEGIN,
                                .size = sizeof data,
-                               .crc32 = my_crc32(0, data, sizeof data)};
+                               .crc32 = my_crc32(0, data, sizeof data),
+                               .mode = 0755};
     snprintf(v.path, sizeof v.path, "%s/upload.bin", argv[2]);
     char target[MY_FILE_PATH_MAX];
     snprintf(target, sizeof target, "%s", v.path);
@@ -74,6 +76,8 @@ int main(int argc, char **argv)
     uint8_t got[sizeof data];
     assert(fread(got, 1, sizeof got, f) == sizeof got);
     assert(memcmp(got, data, sizeof data) == 0 && fclose(f) == 0);
+    struct stat st;
+    assert(stat(target, &st) == 0 && (st.st_mode & 07777) == 0755);
 
     /* A bad chunk must preserve the previously published destination. */
     v = (struct my_file_upload){.host_id = 1, .action = MY_FILE_BEGIN, .size = 1};

@@ -436,6 +436,12 @@ case_cli_upload()
     start_agent it-cli-upload
     wait_log "$TMP/server.log" 'HELLO machine_id=it-cli-upload' 3 || fail "agent did not register"
     local src="$TMP/local binary" dst="$TMP/remote binary" i
+    local script_src="$TMP/fix.sh" script_dst="$TMP/fix.remote.sh"
+    printf '#!/bin/sh\necho hi\n' > "$script_src"
+    chmod 755 "$script_src"
+    ctl upload 1 "$script_src" "$script_dst" >/dev/null || fail "executable upload failed"
+    assert_eq "$(stat -c %a "$script_dst")" 755 "uploaded script mode"
+    ctl exec 1 "$script_dst" | grep -qx hi || fail "uploaded script did not execute"
     head -c 65553 /dev/urandom > "$src"
     ctl upload 1 "$src" "$dst" > "$TMP/upload.out" || fail "CLI upload failed"
     cmp -s "$src" "$dst" || fail "uploaded contents differ"
