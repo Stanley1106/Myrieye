@@ -1,0 +1,4 @@
+n,workers,hb_ms,duration_s,conn_ok,conn_fail,ramp_ms,msg_per_s,rtt_p50_ms,rtt_p95_ms,rtt_p99_ms,rtt_max_ms,exec_all_p50_ms,exec_all_max_ms,exec_all_ok_rounds,server_rss_kb,server_cpu_s,sim_errors
+100,4,1000,30,100,0,130,232.2,0.19,0.32,0.38,2.05,19,37,5,43684,0.28,0
+500,4,1000,30,500,0,370,1155.0,0.19,0.26,0.38,98.30,40,63,5,62616,1.56,0
+1000,4,1000,30,1000,0,480,2306.0,0.19,0.32,0.77,57.34,76,86,5,80792,2.93,0
