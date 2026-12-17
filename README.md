@@ -76,6 +76,9 @@ build/bin/myrieye-ctl exec --all --async df -h /
 build/bin/myrieye-ctl tasks
 build/bin/myrieye-ctl task 1
 build/bin/myrieye-ctl upload 101 ./report.bin /tmp/report.bin
+build/bin/myrieye-ctl tag 101 lab
+build/bin/myrieye-ctl exec --tag lab uptime -p
+build/bin/myrieye-ctl alerts
 ```
 
 ```
@@ -102,6 +105,16 @@ CRC32 before atomically replacing the destination; failed transfers preserve the
 existing destination. Destination directories must already exist. Uploaded files
 have mode 0600. Upload exit codes are 0 for success, 1 for invalid arguments, 2 for
 a server/agent error, 3 for a connection failure, and 4 for a local file failure.
+
+Groups and alerts: `tag`/`untag <host_id> <tag>` put hosts in groups, `tags [tag]` lists them,
+and `hosts --tag T` or `exec --tag T ...` act on a group. Tags are saved in
+`./myrieye-tags.tsv` (`myrieyed -g`). `alerts [host_id]` lists offline, cpu, mem and disk
+alerts as PENDING, FIRING or RESOLVED; set the rules with `myrieyed -A`, for example
+`-A disk=80:30 -A offline=10 -A cpu=off`. See
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#groups-and-alerts-flow).
+
+Load test report: `tools/bench.sh` runs 100, 500 and 1000 simulated agents and writes CSV
+files, SVG charts and `report.md` to `bench-out/`. See [BENCHMARK.md](docs/BENCHMARK.md).
 
 Press Ctrl-C on the server to shut down. It stops the workers and removes its shared memory and socket file.
 
