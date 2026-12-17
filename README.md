@@ -1,144 +1,144 @@
 # Myrieye
 
-Myrieye is an endpoint management center built as a course final project. A multi-process server manages many endpoint agents over a custom binary protocol over TLS 1.3 on TCP, written in C11 using OpenSSL for authenticated encryption.
+**Command and control for the machines you own.**
 
-- `myrieyed`: the server. A master process and preforked workers, sharing host state through POSIX shared memory.
-- `myrieye-agent`: runs on each managed machine. It reports status and runs repair commands. `--sim N` simulates N machines for stress tests.
-- `myrieye-ctl`: the operator CLI on the server machine.
+Myrieye is a small C2 framework rebuilt for IT operations. An agent on every endpoint calls
+home over mutually authenticated TLS 1.3. A multi-process teamserver tracks the whole fleet in
+shared memory, and an operator console sends tasks to one host, a group, or every machine at
+once. It is written in C11 with a custom binary protocol, as a network systems course final
+project.
 
-How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Wire format: [docs/PROTOCOL.md](docs/PROTOCOL.md). Security setup: [docs/SECURITY.md](docs/SECURITY.md).
+![Fleet tasking](docs/media/01-fleet-tasking.gif)
 
-## Build
+## Why a C2
 
-Linux (original target Ubuntu 22.04; the secure version requires OpenSSL 1.1.1 or later and Python 3 for provisioning and security tests):
+An IT management tool and a C2 framework solve the same problem: thousands of long-lived
+connections, commands queued for machines that are offline, results to collect, and trust in
+both directions. Myrieye borrows the C2 architecture and points it at your own fleet.
+
+| C2 concept | In Myrieye |
+|---|---|
+| Teamserver | `myrieyed`: master + preforked workers, state in POSIX shared memory |
+| Implant / beacon | `myrieye-agent`: check-in with HELLO, heartbeat (5 s by default), auto-reconnect |
+| Listener | TLS 1.3 on TCP `:9500`, custom 20-byte frame header with CRC32 |
+| Operator client | `myrieye-ctl`, over a local Unix socket (mode 0600) |
+| Tasking | task queue per host; tasks wait for offline hosts for up to 5 minutes |
+| Payload drop | `upload`: chunked, checksummed, atomic, runnable on arrival |
+| Target groups | `tag`, `exec --tag` |
+| Implant trust | per-host keys; the agent pins the teamserver's CA |
+| Operation log | every task state change goes to an append-only audit log |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    ctl["myrieye-ctl<br/>operator"] -- "Unix socket" --> M
+    subgraph S["myrieyed (teamserver)"]
+        M["master<br/>tasks · alerts · audit"]
+        W1["worker 1<br/>epoll"]
+        W2["worker N<br/>epoll"]
+        SHM[("shared memory<br/>host registry")]
+        M -- "SEQPACKET" --- W1
+        M -- "SEQPACKET" --- W2
+        M --- SHM
+        W1 --- SHM
+        W2 --- SHM
+    end
+    W1 -- "TLS 1.3 + custom frames" --- A1["agent"]
+    W1 --- A2["agent"]
+    W2 --- A3["agent ×N<br/>or --sim N"]
+```
+
+- The master owns tasks, alerts and the audit log. Preforked workers own the agent
+  connections, each running its own epoll loop. Workers that crash are respawned.
+- The host registry lives in shared memory behind a robust mutex, so every process sees the
+  same fleet.
+- `libmyrieye.so` holds the framing, protocol, TLS, logging and socket code that the server,
+  the agent and the console all share.
+
+Details: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · wire format:
+[PROTOCOL.md](docs/PROTOCOL.md) · trust model: [SECURITY.md](docs/SECURITY.md).
+
+## In action
+
+Real runs on one laptop: 3 real agents plus simulated ones.
+
+| | |
+|---|---|
+| ![Graceful shutdown and reconnect](docs/media/02-graceful-shutdown.gif) | ![Encrypted, authenticated channel](docs/media/03-secure-channel.gif) |
+| **Shutdown and reconnect.** Ctrl-C frees the shared memory; agents come back on their own. | **Secure channel.** TLS 1.3 with a verified certificate; a forged key is refused at HELLO. |
+| ![Push a script, run it](docs/media/04-file-push.gif) | ![Groups and alerts](docs/media/05-groups-alerts.gif) |
+| **Push and run.** Upload a repair script and run it as root on the host. | **Groups and alerts.** Task a group; a dead host raises an offline alert. |
+
+![1000 agents](docs/media/06-load-1000.gif)
+
+The MP4 versions are in [docs/media](docs/media).
+
+## Load
+
+One WSL2 laptop, server and simulated agents on the same machine, 4 workers, 1 s heartbeat:
+
+| agents | connected | heartbeat p99 | run a command on all of them | server memory | errors |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 100 | 0.38 ms | 19 ms | 43 MB | 0 |
+| 1000 | 1000 | 0.77 ms | 76 ms | 79 MB | 0 |
+| 4096 (design cap) | 4096 | 164 ms | 582 ms | 216 MB | 0 |
+
+Method, charts and where it breaks past the cap: [BENCHMARK.md](docs/BENCHMARK.md).
+
+## Quick start
+
+Linux (target Ubuntu 22.04; OpenSSL 1.1.1 or later):
 
 ```bash
 sudo apt install build-essential libssl-dev openssl python3
 make
 ```
 
-Binaries land in `build/bin/`, the shared library in `build/lib/libmyrieye.so`.
-
-## Test
+Binaries land in `build/bin/`, the shared library in `build/lib/libmyrieye.so`. To start a lab
+fleet with lab-only credentials and drive it from the console, follow
+[OPERATOR.md](docs/OPERATOR.md).
 
 ```bash
 make test                # unit tests
 make SAN=1 test          # unit tests with AddressSanitizer and UBSan
 make integration         # starts real servers and agents
-make security-test       # live TLS/authentication/tamper tests
+make security-test       # live TLS, authentication and tamper tests
 make format-check        # needs clang-format 14
+tools/bench.sh           # load test: 100, 500, 1000 agents
 ```
 
-One case: `make test T=test_proto`, `tests/integration.sh exec_single`.
+## Course requirements
 
-## Run a demo
+| Requirement | Where |
+|---|---|
+| Multi-threaded client, ≥100 concurrent connections | `myrieye-agent --sim N`, one thread and one TLS connection per agent |
+| Latency and throughput (bonus) | simulator histograms, per-second CSV, `tools/bench.sh` report |
+| Multi-process server | master + preforked workers |
+| IPC | shared memory + robust mutex, SEQPACKET socketpairs, Unix socket for the console |
+| Custom protocol | 20-byte header (magic, version, flags, opcode, request ID, length, CRC32) + body |
+| Shared library | `libmyrieye.so`, linked by server, agent and console |
+| Security | TLS 1.3, per-host keys, verified server certificate, CRC32 framing |
+| Reliability | heartbeat + reconnect, graceful shutdown, request timeouts, worker respawn |
+| Build | top-level `Makefile`, CI on every pull request |
 
-Generate lab-only credentials once, from the project root. The default demo binds only to localhost. See [SECURITY.md](docs/SECURITY.md) for separate host deployment and key rotation.
+## Team
 
-```bash
-python3 tools/provision.py pki --host demo-host --sim 100
-MYRIEYE_CERT="$PWD/pki/server.pem" MYRIEYE_KEY="$PWD/pki/server.key" \
-MYRIEYE_KEYS="$PWD/pki/hosts.tsv" build/bin/myrieyed -b 127.0.0.1
-```
+| Member | GitHub | Module |
+|---|---|---|
+| 陳威翰 | [Stanley1106](https://github.com/Stanley1106) | Core and integration: shared library, protocol, master/worker, shared memory, task model, agent, console, CI, reviews |
+| 曹莛宥 | [TPingGai](https://github.com/TPingGai) | Security (`0x0500`): TLS 1.3 transport, per-host keys, server certificate verification |
+| 黃信誌 | [MercuryNearTheMoon](https://github.com/MercuryNearTheMoon) | File transfer (`0x0300`): chunked upload with checksums, file download (in review) |
+| 賴要宏 | [mimimaomao1117](https://github.com/mimimaomao1117) | Groups and alerts (`0x0600`), load test and report |
 
-In a second terminal, simulate 100 machines for 30 seconds:
+## Use responsibly
 
-```bash
-MYRIEYE_CA="$PWD/pki/ca.pem" MYRIEYE_KEYS="$PWD/pki/sim.tsv" \
-  build/bin/myrieye-agent --sim 100 --duration 30
-```
-
-Example output format (historical example, not a TLS performance measurement):
-
-```
-simulating 100 agents against 127.0.0.1:9500
-t=1s conns=100/100 hb/s=21.7 rtt p50=0.16ms p99=0.22ms errors=0
-...
----- summary (30.1 s) ----
-connections ok=100 failed=0
-messages sent=603 received=603 execs=3 errors=0
-throughput 40.0 msg/s
-connect p50=3.58ms p95=57.34ms p99=57.34ms
-rtt p50=0.16ms p95=0.19ms p99=0.26ms max=1.02ms
-```
-
-In a third terminal, run a real agent and use the CLI:
-
-```bash
-MYRIEYE_CA="$PWD/pki/ca.pem" \
-MYRIEYE_KEYS="$PWD/pki/agents/64656d6f2d686f7374.tsv" \
-  build/bin/myrieye-agent --machine-id demo-host
-build/bin/myrieye-ctl hosts
-build/bin/myrieye-ctl stats
-build/bin/myrieye-ctl exec 101 uptime -p
-build/bin/myrieye-ctl exec 1,2,3 hostname
-build/bin/myrieye-ctl exec --all --async df -h /
-build/bin/myrieye-ctl tasks
-build/bin/myrieye-ctl task 1
-build/bin/myrieye-ctl upload 101 ./report.bin /tmp/report.bin
-build/bin/myrieye-ctl tag 101 lab
-build/bin/myrieye-ctl exec --tag lab uptime -p
-build/bin/myrieye-ctl alerts
-```
-
-```
-$ myrieye-ctl hosts
-ID    HOSTNAME             OS               IP                 CPU    MEM   DISK STATUS   LASTSEEN QUEUED
-1     sim-0000             Simulated        127.0.0.1        43.9%  56.4%  54.3% online         4s      0
-2     sim-0002             Simulated        127.0.0.1        96.1%  35.6%   6.6% online         2s      0
-...
-$ myrieye-ctl exec 1,2,3 hostname
-TASK   HOST   HOSTNAME             STATE     EXIT  DURATION COMMAND
-1      1      sim-0000             DONE         0       0ms hostname
-2      2      sim-0002             DONE         0       0ms hostname
-3      3      sim-0003             DONE         0       0ms hostname
-$ myrieye-ctl exec 63 uptime -p
-simulated: uptime -p
-[sim-0063] task=1 exit=0 (0 ms)
-```
-
-Simulated hosts answer every command with `simulated: <command>`; real agents run it with `/bin/sh -c`. `exec` waits for results unless `--async` is given. A command for an offline host waits in the queue until the host reconnects, for up to 5 minutes. Ctl exit codes: 0 ok, 1 usage, 2 server error, 3 cannot connect, 4 task failed or nonzero exit. Every task state change is appended to `./myrieye-audit.log`.
-
-`upload <host_id> <local_path> <remote_path>` sends a regular local file to an online
-real agent. Paths with spaces must be quoted. It validates per-chunk and whole-file
-CRC32 before atomically replacing the destination; failed transfers preserve the
-existing destination. The remote path must be absolute and its directory must
-already exist. Uploaded files preserve the source permission bits. Upload exit
-codes are 0 for success, 1 for invalid arguments, 2 for
-a server/agent error, 3 for a connection failure, and 4 for a local file failure.
-
-Groups and alerts: `tag`/`untag <host_id> <tag>` put hosts in groups, `tags [tag]` lists them,
-and `hosts --tag T` or `exec --tag T ...` act on a group. Tags are saved in
-`./myrieye-tags.tsv` (`myrieyed -g`). `alerts [host_id]` lists offline, cpu, mem and disk
-alerts as PENDING, FIRING or RESOLVED; set the rules with `myrieyed -A`, for example
-`-A disk=80:30 -A offline=10 -A cpu=off`. See
-[ARCHITECTURE.md](docs/ARCHITECTURE.md#groups-and-alerts-flow).
-
-Load test report: `tools/bench.sh` runs 100, 500 and 1000 simulated agents and writes CSV
-files, SVG charts and `report.md` to `bench-out/`. See [BENCHMARK.md](docs/BENCHMARK.md).
-
-Press Ctrl-C on the server to shut down. It stops the workers and removes its shared memory and socket file.
-
-Server options: `myrieyed -h`. Agent options: `myrieye-agent -h`.
-
-## Install the agent as a service
-
-```bash
-sudo make install                        # /usr/local/bin, /usr/local/lib, systemd unit
-sudo cp /etc/myrieye/agent.env.example /etc/myrieye/agent.env
-sudo chmod 600 /etc/myrieye/agent.env    # set server address, CA and this host's key file
-# Install only ca.pem and this endpoint's own key file, owned by root, mode 0600.
-# Register the /etc/machine-id value on the server before starting the service.
-sudo systemctl daemon-reload
-sudo systemctl enable --now myrieye-agent
-```
-
-The agent runs as root so repair commands can manage services and packages. Read the known limits in [ARCHITECTURE.md](docs/ARCHITECTURE.md#extension-modules) before deploying it outside a lab. Remove it with `sudo make uninstall`.
+The agent runs as root and executes whatever the operator sends. Install it only on machines
+you own or are authorized to manage.
 
 ## Contributing
 
-Rules for humans and AI tools are in [AGENTS.md](AGENTS.md): branch from `main`, use `type: summary` commits, open a pull request, and merge with Rebase and merge only. CI must pass (`build-test`, `sanitizers`, `format`).
-
-### Contributing with AI tools
-
-`CLAUDE.md` contains only `@AGENTS.md`, so Claude Code loads the same rules. The first time you open the project, Claude Code asks once to approve that import; approve it. Codex, Cursor and GitHub Copilot read `AGENTS.md` directly.
+Rules for humans and AI tools are in [AGENTS.md](AGENTS.md): branch from `main`, use
+`type: summary` commits, open a pull request, and merge with Rebase and merge only. CI must
+pass (`build-test`, `sanitizers`, `format`). `CLAUDE.md` contains only `@AGENTS.md`, so Claude
+Code loads the same rules; Codex, Cursor and GitHub Copilot read `AGENTS.md` directly.
