@@ -12,6 +12,22 @@
 
 #include "myrieye/crc32.h"
 
+static int parse_mode(const char *s, uint16_t *mode)
+{
+    if (!s || !*s || strlen(s) > 4)
+        return -1;
+    unsigned value = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '7')
+            return -1;
+        value = (value << 3) | (unsigned)(*p - '0');
+        if (value > 07777u)
+            return -1;
+    }
+    *mode = (uint16_t)value;
+    return 0;
+}
+
 int upload_scan_file(FILE *file, uint64_t *size, uint32_t *crc32)
 {
     if (!file || !size || !crc32) {
@@ -79,20 +95,30 @@ int upload_call(struct ctl *c, const struct my_file_upload *request, struct my_f
 int cmd_upload(struct ctl *c, int argc, char **argv)
 {
     uint32_t host_id;
-    if (argc != 4 || ctl_parse_u32(argv[1], &host_id) < 0 || !argv[2][0] || !argv[3][0] ||
-        strlen(argv[3]) >= MY_FILE_PATH_MAX) {
+    uint16_t mode = 0755;
+    int path_arg = 2;
+    if (argc == 6 && strcmp(argv[2], "--mode") == 0) {
+        if (parse_mode(argv[3], &mode) < 0)
+            goto usage;
+        path_arg = 4;
+    } else if (argc != 4) {
+        goto usage;
+    }
+    if (ctl_parse_u32(argv[1], &host_id) < 0 || !argv[path_arg][0] || !argv[path_arg + 1][0] ||
+        strlen(argv[path_arg + 1]) >= MY_FILE_PATH_MAX) {
+    usage:
         ctl_usage(stderr);
         return EXIT_USAGE;
     }
     /* O_NONBLOCK lets us reject FIFOs without waiting for a writer. */
-    int fd = open(argv[2], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int fd = open(argv[path_arg], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
-        fprintf(stderr, "error: open %s: %s\n", argv[2], strerror(errno));
+        fprintf(stderr, "error: open %s: %s\n", argv[path_arg], strerror(errno));
         return EXIT_TASK;
     }
     struct stat st;
     if (fstat(fd, &st) < 0) {
-        fprintf(stderr, "error: stat %s: %s\n", argv[2], strerror(errno));
+        fprintf(stderr, "error: stat %s: %s\n", argv[path_arg], strerror(errno));
         close(fd);
         return EXIT_TASK;
     }
@@ -111,7 +137,7 @@ int cmd_upload(struct ctl *c, int argc, char **argv)
     uint64_t size;
     uint32_t crc;
     if (upload_scan_file(file, &size, &crc) < 0) {
-        fprintf(stderr, "error: scan %s: %s\n", argv[2], strerror(errno));
+        fprintf(stderr, "error: scan %s: %s\n", argv[path_arg], strerror(errno));
         goto out;
     }
     if (my_set_timeouts(c->fd, CTL_DEFAULT_TIMEOUT_MS + 5000, CTL_DEFAULT_TIMEOUT_MS) < 0) {
@@ -123,8 +149,8 @@ int cmd_upload(struct ctl *c, int argc, char **argv)
                                      .action = MY_FILE_BEGIN,
                                      .size = size,
                                      .crc32 = crc,
-                                     .mode = (uint16_t)(st.st_mode & 07777u)};
-    memcpy(request.path, argv[3], strlen(argv[3]) + 1);
+                                     .mode = mode};
+    memcpy(request.path, argv[path_arg + 1], strlen(argv[path_arg + 1]) + 1);
     struct my_file_result result;
     rc = upload_call(c, &request, &result);
     if (rc != EXIT_OK)
@@ -138,7 +164,7 @@ int cmd_upload(struct ctl *c, int argc, char **argv)
         errno = 0;
         size_t n = fread(buf, 1, sizeof buf, file);
         if (ferror(file)) {
-            fprintf(stderr, "error: read %s: %s\n", argv[2], strerror(errno ? errno : EIO));
+            fprintf(stderr, "error: read %s: %s\n", argv[path_arg], strerror(errno ? errno : EIO));
             rc = EXIT_TASK;
             goto out;
         }
@@ -177,7 +203,7 @@ int cmd_upload(struct ctl *c, int argc, char **argv)
         .host_id = host_id, .transfer_id = result.transfer_id, .action = MY_FILE_FINISH};
     rc = upload_call(c, &request, &result);
     if (rc == EXIT_OK)
-        printf("Uploaded %" PRIu64 " bytes to host %u: %s\n", size, host_id, argv[3]);
+        printf("Uploaded %" PRIu64 " bytes to host %u: %s\n", size, host_id, argv[path_arg + 1]);
 out:
     if (file)
         fclose(file);

@@ -201,11 +201,14 @@ Uploads are cancelled on ctl disconnect, after 30 seconds without an acknowledge
 operation, or at agent session end. The agent also expires idle uploads after 30
 seconds, checked as frames arrive; connection receive timeouts cover a silent
 server. Cancellation is best effort over IPC; agent expiry cleans up if cancellation
-cannot be queued. No resume is supported. Temporary files use mode 0600 and
-close-on-exec descriptors; the published file receives the BEGIN mode bits.
+cannot be queued. No resume is supported. Temporary files are created securely,
+then assigned the requested mode before publication; descriptors are
+close-on-exec.
 FINISH fsyncs the file before the rename and the
 parent directory after it, so a finished upload survives a power loss.
-The CLI command is `myrieye-ctl upload <host_id> <local_path> <remote_path>`.
+The CLI command is `myrieye-ctl upload <host_id> [--mode NNNN] <local_path> <remote_path>`.
+The CLI defaults to mode `0755`; `--mode` accepts one to four octal digits and
+rejects non-octal values.
 It scans the source for size and CRC32 before BEGIN, then sends chunks on the
 same connection. The source must be a regular file; a changed size or checksum
 during the second read aborts publication. Disconnect cancels incomplete uploads.

@@ -442,6 +442,11 @@ case_cli_upload()
     ctl upload 1 "$script_src" "$script_dst" >/dev/null || fail "executable upload failed"
     assert_eq "$(stat -c %a "$script_dst")" 755 "uploaded script mode"
     ctl exec 1 "$script_dst" | grep -qx hi || fail "uploaded script did not execute"
+    ctl upload 1 --mode 0644 "$script_src" "$TMP/fix.mode" >/dev/null ||
+        fail "mode override upload failed"
+    assert_eq "$(stat -c %a "$TMP/fix.mode")" 644 "mode override"
+    ctl upload 1 --mode 0888 "$script_src" "$TMP/fix.bad" >/dev/null 2>&1
+    assert_eq "$?" 1 "invalid mode rejected"
     head -c 65553 /dev/urandom > "$src"
     ctl upload 1 "$src" "$dst" > "$TMP/upload.out" || fail "CLI upload failed"
     cmp -s "$src" "$dst" || fail "uploaded contents differ"
