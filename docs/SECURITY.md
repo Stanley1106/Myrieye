@@ -215,6 +215,22 @@ Verify that TLS 1.3 is negotiated and encrypted records are exchanged in both di
 
 The automated TCP stream tests do not replace network-interface packet capture.
 
+### Decrypting a Capture for a Demo
+
+To show the custom frames inside the TLS records, start the server (or an agent)
+with `MYRIEYE_KEYLOG` set. It appends the TLS session secrets to that file in the
+NSS key log format, created with mode 0600, and logs a warning at startup.
+
+```bash
+MYRIEYE_KEYLOG=/tmp/myrieye-keylog build/bin/myrieyed -b 127.0.0.1 -p 9500 -w 4
+```
+
+In Wireshark, set Preferences → Protocols → TLS → (Pre)-Master-Secret log filename
+to that file. The capture then shows the decrypted Myrieye frames.
+
+The key log decrypts every session it covers. Use it only for local demos, never on
+real hosts, and delete the file afterwards. It is off unless the variable is set.
+
 Do not commit packet captures, private keys, credential registries, or session secrets to the repository.
 
 ## 8. Known Limitations

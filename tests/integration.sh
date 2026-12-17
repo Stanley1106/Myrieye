@@ -526,6 +526,26 @@ case_alerts_fire_and_resolve()
     grep -q 'bad alert rule' "$TMP/bad-rule.log" || fail "bad rule message"
 }
 
+case_tls_keylog()
+{
+    start_server -w 1 || return
+    start_agent it-a
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "agent did not register"
+    stop_agents
+    stop_server
+    [ -e "$TMP/keylog" ] && fail "key log written without MYRIEYE_KEYLOG"
+    : >"$TMP/server.log"
+    MYRIEYE_KEYLOG="$TMP/keylog" start_server -w 1 || return
+    start_agent it-a
+    wait_log "$TMP/server.log" 'HELLO machine_id=it-a' 3 || fail "agent did not register with key log"
+    stop_agents
+    stop_server
+    grep -q '^CLIENT_HANDSHAKE_TRAFFIC_SECRET ' "$TMP/keylog" || fail "no TLS secrets in key log"
+    assert_eq "$(stat -c %a "$TMP/keylog")" 600 "key log mode"
+    grep -q 'MYRIEYE_KEYLOG' "$TMP/server.log" || fail "no key log warning"
+    rm -f "$TMP/keylog"
+}
+
 ALL=$(declare -F | awk '{print $3}' | sed -n 's/^case_//p')
 CASES=${*:-$ALL}
 for c in $CASES; do

@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "myrieye/clock.h"
+#include "myrieye/log.h"
 #include "myrieye/net.h"
 
 struct key_entry {
@@ -99,6 +100,35 @@ bad:
     return NULL;
 }
 
+/* Debug only: MYRIEYE_KEYLOG names an NSS key log file so Wireshark can
+ * decrypt captured traffic. Forked workers inherit the O_APPEND descriptor. */
+static int keylog_fd = -1;
+
+static void keylog_write(const SSL *ssl, const char *line)
+{
+    (void)ssl;
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "%s\n", line);
+    if (n > 0 && (size_t)n < sizeof buf && write(keylog_fd, buf, (size_t)n) < 0)
+        MY_WARN("MYRIEYE_KEYLOG write failed: %s", strerror(errno));
+}
+
+static void keylog_setup(SSL_CTX *ctx)
+{
+    const char *path = getenv("MYRIEYE_KEYLOG");
+    if (!path || !path[0])
+        return;
+    if (keylog_fd < 0) {
+        keylog_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (keylog_fd < 0) {
+            MY_WARN("MYRIEYE_KEYLOG %s: %s; TLS secrets not logged", path, strerror(errno));
+            return;
+        }
+        MY_WARN("MYRIEYE_KEYLOG is set: TLS secrets are written to %s (debug only)", path);
+    }
+    SSL_CTX_set_keylog_callback(ctx, keylog_write);
+}
+
 static SSL_CTX *tls_context(const SSL_METHOD *method)
 {
     SSL_CTX *ctx = SSL_CTX_new(method);
@@ -113,6 +143,7 @@ static SSL_CTX *tls_context(const SSL_METHOD *method)
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
     SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
     SSL_CTX_set_max_early_data(ctx, 0);
+    keylog_setup(ctx);
     return ctx;
 }
 
