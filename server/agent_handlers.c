@@ -95,6 +95,7 @@ static int on_exec_result(void *ctx, const struct my_hdr *h, const uint8_t *body
 
 const struct my_handler agent_handlers[] = {
     {MY_OP_FILE_UPLOAD_RESULT, file_on_upload_result},
+    {MY_OP_FILE_DOWNLOAD, file_on_download_result},
     {MY_OP_HELLO, on_hello},
     {MY_OP_HEARTBEAT, on_heartbeat},
     {MY_OP_EXEC_RESULT, on_exec_result},
